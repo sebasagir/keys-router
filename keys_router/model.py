@@ -6,11 +6,13 @@ from uuid import uuid4
 @dataclass(frozen=True)
 class Channel:
     name: str = "New channel"
-    shortcut: str = "F6"
+    shortcut: str = "1"
     bpm: float = 120.0
     sheet: str = ""
     enabled: bool = True
     id: str = field(default_factory=lambda: uuid4().hex)
+    mute_shortcut: str | None = None
+    pause_shortcut: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -29,11 +31,15 @@ class Channel:
             raise ValueError("Saved channel tempo must be a positive, finite number.")
         if not isinstance(value.get("enabled"), bool):
             raise ValueError("Channel enabled state must be true or false.")
-        return cls(**{key: value[key] for key in ("id", "name", "shortcut", "sheet", "bpm", "enabled")})
+        for key in ("mute_shortcut", "pause_shortcut"):
+            if value.get(key) is not None and not isinstance(value[key], str):
+                raise ValueError(f"Channel {key} must be text or null (automatic).")
+        return cls(**{key: value[key] for key in ("id", "name", "shortcut", "sheet", "bpm", "enabled")},
+                   mute_shortcut=value.get("mute_shortcut"), pause_shortcut=value.get("pause_shortcut"))
 
 
 def example_channels() -> list[Channel]:
     return [
-        Channel(name="Melody", shortcut="F6", bpm=120, sheet="[3a] 0 W y s a\n[6p] 0 e a s d"),
-        Channel(name="Companion", shortcut="F7", bpm=90, sheet="[6p] 0 e t u p\n[3a]0Wusa[6p]"),
+        Channel(name="Melody", shortcut="1", bpm=120, sheet="[3a] 0 W y s a\n[6p] 0 e a s d"),
+        Channel(name="Companion", shortcut="2", bpm=90, sheet="[6p] 0 e t u p\n[3a]0Wusa[6p]"),
     ]

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import threading
 
+from .model import Channel
+
 
 MODIFIERS = {
     0x10: "shift", 0xA0: "shift", 0xA1: "shift",
@@ -10,11 +12,7 @@ MODIFIERS = {
     0x12: "alt", 0xA4: "alt", 0xA5: "alt",
     0x5B: "win", 0x5C: "win",
 }
-KEYS = {**{f"f{i}": 0x6F + i for i in range(1, 25)},
-        "space": 0x20, "tab": 0x09, "enter": 0x0D, "backspace": 0x08,
-        "insert": 0x2D, "delete": 0x2E, "home": 0x24, "end": 0x23,
-        "pageup": 0x21, "pagedown": 0x22, "up": 0x26, "down": 0x28,
-        "left": 0x25, "right": 0x27}
+PLAY_KEYS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 @dataclass(frozen=True)
@@ -24,35 +22,78 @@ class Shortcut:
 
 
 def parse_shortcut(text: str) -> Shortcut:
-    parts = [part.strip().lower() for part in text.split("+")]
+    parts = [part.strip() for part in text.split("+")]
     if not parts or not all(parts):
-        raise ValueError("Use a key or shortcut such as F6, a, or Ctrl+Shift+1.")
+        raise ValueError("Use a digit or lowercase letter, with modifiers for controls, such as a or Ctrl+1.")
     modifiers = []
     for part in parts[:-1]:
+        part = part.lower()
         part = {"control": "ctrl"}.get(part, part)
         if part not in ("ctrl", "alt", "shift") or part in modifiers:
             raise ValueError("Shortcut modifiers can be Ctrl, Alt, and Shift, once each.")
         modifiers.append(part)
     key = parts[-1]
-    if key in ("esc", "escape"):
+    if key.lower() in ("esc", "escape"):
         raise ValueError("Escape is reserved for Stop all.")
-    if len(key) == 1 and key in "abcdefghijklmnopqrstuvwxyz0123456789":
+    if len(key) == 1 and key in PLAY_KEYS:
         vk = ord(key.upper())
-    elif key in KEYS:
-        vk = KEYS[key]
     else:
-        raise ValueError("Choose A–Z, 0–9, F1–F24, or a named key such as Space.")
+        raise ValueError("Bindings currently use only digits 0–9 and lowercase letters a–z.")
     return Shortcut(vk, frozenset(modifiers))
+
+
+def parse_play_key(text: str) -> Shortcut:
+    shortcut = parse_shortcut(text)
+    if shortcut.modifiers:
+        raise ValueError("The play key must be one unmodified digit (0–9) or lowercase letter (a–z).")
+    return shortcut
 
 
 @dataclass(frozen=True)
 class Trigger:
     channel_ids: tuple[str, ...] = ()
     stop_all: bool = False
+    action: str = "play"
+
+
+def format_shortcut(shortcut: Shortcut) -> str:
+    key = chr(shortcut.key).lower()
+    return "+".join([name.title() for name in ("ctrl", "alt", "shift") if name in shortcut.modifiers] + [key])
+
+
+def channel_bindings(channel: Channel) -> dict[str, Shortcut]:
+    play = parse_play_key(channel.shortcut)
+    bindings = {"play": play}
+    for action, text, modifier in (("mute", channel.mute_shortcut, "shift"),
+                                    ("pause", channel.pause_shortcut, "ctrl")):
+        if text and text.strip():
+            bindings[action] = parse_shortcut(text)
+        else:
+            bindings[action] = Shortcut(play.key, frozenset((modifier,)))
+    return bindings
+
+
+def build_bindings(channels: list[Channel]) -> dict[Shortcut, Trigger]:
+    bindings: dict[Shortcut, Trigger] = {}
+    owners: dict[Shortcut, str] = {}
+    for channel in channels:
+        if not channel.enabled:
+            continue
+        try:
+            actions = channel_bindings(channel)
+        except ValueError as error:
+            raise ValueError(f"{channel.name}: {error}") from error
+        for action, shortcut in actions.items():
+            owner = f"{action} for {channel.name}"
+            if shortcut in owners:
+                raise ValueError(f"Shortcut {format_shortcut(shortcut)} conflicts: {owners[shortcut]} and {owner}.")
+            owners[shortcut] = owner
+            bindings[shortcut] = Trigger((channel.id,), action=action)
+    return bindings
 
 
 class HotkeyMatcher:
-    """Consume trigger down/up/repeats, and fire after its keys are released.
+    """Consume trigger down/up/repeats; controls fire once on the down edge.
 
     Injected playback never changes physical state or recursively triggers a
     channel. A mapping may target multiple channels with one shared start time.
@@ -60,15 +101,24 @@ class HotkeyMatcher:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._bindings: dict[Shortcut, tuple[str, ...]] = {}
+        self._bindings: dict[Shortcut, Trigger] = {}
         self._down: set[int] = set()
         self._consumed: set[int] = set()
-        self._pending: list[tuple[Shortcut, tuple[str, ...]]] = []
+        self._pending: list[tuple[Shortcut, Trigger]] = []
 
-    def configure(self, bindings: dict[Shortcut, tuple[str, ...]]) -> None:
+    def configure(self, bindings: dict[Shortcut, Trigger]) -> None:
         with self._lock:
             self._bindings = dict(bindings)
             self._pending.clear()
+
+    def physical_keys(self) -> frozenset[int]:
+        """Physical holds forwarded to the target, excluding consumed shortcuts."""
+        with self._lock:
+            return frozenset(self._down - self._consumed)
+
+    def seed_physical_keys(self, keys: frozenset[int]) -> None:
+        with self._lock:
+            self._down = set(keys)
 
     def handle(self, vk: int, is_down: bool, *, injected: bool = False, active: bool = True) -> tuple[bool, tuple[Trigger, ...]]:
         if injected:
@@ -92,19 +142,21 @@ class HotkeyMatcher:
                     self._pending.clear()
                     return True, (Trigger(stop_all=True),)
                 shortcut = Shortcut(vk, held_modifiers)
-                channel_ids = self._bindings.get(shortcut)
-                if channel_ids:
+                trigger = self._bindings.get(shortcut)
+                if trigger:
                     self._consumed.add(vk)
+                    if trigger.action != "play":
+                        return True, (trigger,)
                     if not any(item[0] == shortcut for item in self._pending):
-                        self._pending.append((shortcut, channel_ids))
+                        self._pending.append((shortcut, trigger))
                     suppress = True
             fired = []
             pending = []
-            for shortcut, channel_ids in self._pending:
+            for shortcut, trigger in self._pending:
                 # Wait for *all* modifiers, including any added after the trigger.
                 if shortcut.key not in self._down and not held_modifiers:
-                    fired.append(Trigger(channel_ids))
+                    fired.append(trigger)
                 else:
-                    pending.append((shortcut, channel_ids))
+                    pending.append((shortcut, trigger))
             self._pending = pending
             return suppress, tuple(fired)

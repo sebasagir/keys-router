@@ -24,6 +24,23 @@ class ConfigTests(unittest.TestCase):
     def test_missing_config_is_distinct_from_empty_channels(self):
         self.assertIsNone(load_channels(self.path))
 
+    def test_control_overrides_round_trip_and_flags_are_not_persisted(self):
+        channel = Channel(shortcut="k", mute_shortcut="Alt+m", pause_shortcut="Ctrl+n", bpm=87)
+        save_channels(self.path, [channel])
+        self.assertEqual(load_channels(self.path), [channel])
+        saved = json.loads(self.path.read_text(encoding="utf-8"))["channels"][0]
+        self.assertNotIn("muted", saved)
+        self.assertNotIn("paused", saved)
+
+    def test_old_config_loads_without_new_control_fields(self):
+        self.path.parent.mkdir()
+        channel = Channel(shortcut="F6", bpm=87)
+        data = channel.to_dict()
+        data.pop("mute_shortcut")
+        data.pop("pause_shortcut")
+        self.path.write_text(json.dumps({"version": 1, "channels": [data]}), encoding="utf-8")
+        self.assertEqual(load_channels(self.path), [channel])
+
     def test_failed_replace_does_not_damage_existing_config(self):
         channels = [Channel(bpm=72)]
         save_channels(self.path, channels)

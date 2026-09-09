@@ -14,6 +14,35 @@ from keys_router.scheduler import Scheduler
 from tests.test_sheet import CHARACTERS
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows routing")
+class WindowRoutingTests(unittest.TestCase):
+    def test_editor_focus_suppresses_output_without_stopping_channel_time(self):
+        from keys_router.windows import WindowsTransport
+        from tests.test_scheduler import Clock
+
+        class API:
+            def GetKeyboardLayout(self, thread):
+                return 0x4090409
+
+            def foreground(self):
+                return 7, 42
+
+            def GetAsyncKeyState(self, key):
+                return 0
+
+        clock = Clock()
+        output = KeyEmitter(WindowsTransport(API(), blocked_process_id=42))
+        scheduler = Scheduler(output, clock=clock, autostart=False)
+        self.addCleanup(scheduler.close)
+        scheduler.start_many([Channel(id="one", sheet="a b c", bpm=120)])
+        scheduler.run_due()
+        self.assertEqual(scheduler.snapshot("one").next_event, 1)
+        clock.value = 100.5
+        scheduler.run_due()
+        self.assertEqual(scheduler.snapshot("one").next_event, 2)
+        self.assertEqual(scheduler.snapshot("one").state, "Playing")
+
+
 @unittest.skipUnless(sys.platform == "win32" and os.environ.get("KEYS_ROUTER_NATIVE_TESTS") == "1", "Set KEYS_ROUTER_NATIVE_TESTS=1 for real Windows input loopback")
 class NativeInputTests(unittest.TestCase):
     def test_real_key_events_full_charset_and_concurrent_tempos(self):

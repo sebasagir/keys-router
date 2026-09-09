@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .config import save_channels
-from .hotkeys import Shortcut, parse_shortcut
+from .hotkeys import build_bindings, channel_bindings, parse_play_key
 from .model import Channel
 from .scheduler import Scheduler
 from .windows import WindowsHotkeys
@@ -29,14 +29,18 @@ class App:
         self._closed = False
         self.name = tk.StringVar()
         self.shortcut = tk.StringVar()
+        self.mute_shortcut = tk.StringVar()
+        self.pause_shortcut = tk.StringVar()
         self.bpm = tk.StringVar()
         self.enabled = tk.BooleanVar(value=True)
         self.armed = tk.BooleanVar(value=True)
         self.editor_title = tk.StringVar(value="Channel editor")
         self.status = tk.StringVar(value="Focus your piano app, then release a channel shortcut to play.")
         self.playback = tk.StringVar(value="Ready")
+        self.muted = tk.BooleanVar(value=False)
+        self.paused = tk.BooleanVar(value=False)
         self._build()
-        for variable in (self.name, self.shortcut, self.bpm, self.enabled):
+        for variable in (self.name, self.shortcut, self.mute_shortcut, self.pause_shortcut, self.bpm, self.enabled):
             variable.trace_add("write", self._mark_dirty)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.bind("<Escape>", lambda _: self.stop_all())
@@ -51,8 +55,8 @@ class App:
 
     def _build(self) -> None:
         self.root.title("keys-router")
-        self.root.geometry("1080x710")
-        self.root.minsize(880, 610)
+        self.root.geometry("1080x790")
+        self.root.minsize(880, 700)
         self.root.configure(background="#f4f5f7")
         style = ttk.Style(self.root)
         style.theme_use("clam")
@@ -103,7 +107,7 @@ class App:
         ttk.Button(actions, text="+ Add channel", command=self.add_channel).pack(side="left")
         self.remove_button = ttk.Button(actions, text="Remove", command=self.remove_channel)
         self.remove_button.pack(side="right")
-        ttk.Label(left, text="Channels can overlap, each at its own BPM.\nRelease a shortcut again to stop its channel.", style="Muted.TLabel", wraplength=340).grid(row=3, column=0, sticky="w", pady=(16, 0))
+        ttk.Label(left, text="Each channel keeps its own BPM.\nPlay key: start/stop · Shift: mute · Ctrl: pause", style="Muted.TLabel", wraplength=340).grid(row=3, column=0, sticky="w", pady=(16, 0))
 
         editor = ttk.Frame(body)
         editor.grid(row=0, column=1, sticky="nsew")
@@ -115,12 +119,18 @@ class App:
         for column in range(3):
             form.columnconfigure(column, weight=1)
         self.editor_controls = []
-        for column, label, variable in ((0, "Name", self.name), (1, "Shortcut", self.shortcut), (2, "Tempo (BPM)", self.bpm)):
+        for column, label, variable in ((0, "Name", self.name), (1, "Play key (0–9, a–z)", self.shortcut), (2, "Tempo (BPM)", self.bpm)):
             ttk.Label(form, text=label, style="Muted.TLabel").grid(row=0, column=column, sticky="w")
             entry = ttk.Entry(form, textvariable=variable, width=12)
             entry.grid(row=1, column=column, sticky="ew", padx=(0, 10 if column < 2 else 0), pady=(5, 10))
             self.editor_controls.append(entry)
-        toggle = ttk.Checkbutton(editor, text="Channel enabled", variable=self.enabled, command=self.save_selected)
+        for column, label, variable in ((0, "Mute shortcut (optional)", self.mute_shortcut), (1, "Pause shortcut (optional)", self.pause_shortcut)):
+            ttk.Label(form, text=label, style="Muted.TLabel").grid(row=2, column=column, sticky="w")
+            entry = ttk.Entry(form, textvariable=variable, width=12)
+            entry.grid(row=3, column=column, sticky="ew", padx=(0, 10), pady=(5, 8))
+            self.editor_controls.append(entry)
+        ttk.Label(form, text="Blank = Shift + play key to mute, Ctrl + play key to pause.\nControl bindings also use digits or lowercase letters.", style="Muted.TLabel", wraplength=450).grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        toggle = ttk.Checkbutton(editor, text="Channel enabled", variable=self.enabled, command=self._toggle_channel_enabled)
         toggle.grid(row=2, column=0, sticky="w", pady=(0, 12))
         self.editor_controls.append(toggle)
         sheet_header = ttk.Frame(editor)
@@ -149,7 +159,13 @@ class App:
         stop_button = ttk.Button(buttons, text="Stop", command=self.stop_selected)
         stop_button.pack(side="left")
         self.editor_controls.extend((save_button, play_button, stop_button))
-        ttk.Label(editor, textvariable=self.playback, style="Muted.TLabel", wraplength=480).grid(row=7, column=0, sticky="w", pady=(10, 0))
+        controls = ttk.Frame(editor)
+        controls.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        self.mute_button = ttk.Checkbutton(controls, text="Muted · keep time", variable=self.muted, command=self._set_muted, state="disabled")
+        self.mute_button.pack(side="left")
+        self.pause_button = ttk.Checkbutton(controls, text="Paused · freeze time", variable=self.paused, command=self._set_paused, state="disabled")
+        self.pause_button.pack(side="left", padx=(18, 0))
+        ttk.Label(editor, textvariable=self.playback, style="Muted.TLabel", wraplength=480).grid(row=8, column=0, sticky="w", pady=(10, 0))
 
         footer = ttk.Frame(self.root, padding=(24, 8, 24, 16))
         footer.grid(row=2, column=0, sticky="ew")
@@ -188,6 +204,8 @@ class App:
         self._set_editor_enabled(True)
         self.name.set(channel.name)
         self.shortcut.set(channel.shortcut)
+        self.mute_shortcut.set(channel.mute_shortcut or "")
+        self.pause_shortcut.set(channel.pause_shortcut or "")
         self.bpm.set(f"{channel.bpm:g}")
         self.enabled.set(channel.enabled)
         self.sheet.delete("1.0", "end")
@@ -200,6 +218,7 @@ class App:
         self._dirty = False
         self.editor_title.set("Channel editor")
         self.playback.set(self.states.get(channel_id, "Ready"))
+        self._sync_playback_controls()
 
     def _selection_changed(self, _event=None) -> None:
         selection = self.tree.selection()
@@ -226,32 +245,45 @@ class App:
         try:
             tempo = float(self.bpm.get())
             self.scheduler.policy.schedule((), tempo)
-            parse_shortcut(self.shortcut.get())
-            updated = replace(self.channels[index], name=self.name.get().strip() or "Untitled channel", shortcut=self.shortcut.get().strip(), bpm=tempo, sheet=self.sheet.get("1.0", "end-1c"), enabled=self.enabled.get())
+            parse_play_key(self.shortcut.get())
+            updated = replace(self.channels[index], name=self.name.get().strip() or "Untitled channel", shortcut=self.shortcut.get().strip(), bpm=tempo, sheet=self.sheet.get("1.0", "end-1c"), enabled=self.enabled.get(), mute_shortcut=self.mute_shortcut.get().strip() or None, pause_shortcut=self.pause_shortcut.get().strip() or None)
+            channel_bindings(updated)
+            channels = self.channels.copy()
+            channels[index] = updated
+            try:
+                build_bindings(self.channels)
+            except ValueError:
+                pass  # Allow an old configuration to be repaired one channel at a time.
+            else:
+                build_bindings(channels)
         except ValueError as error:
             messagebox.showerror("Check channel settings", str(error), parent=self.root)
             return False
-        channels = self.channels.copy()
-        channels[index] = updated
         if not self._persist(channels):
             return False
         self.scheduler.stop(self.selected)
         self.channels = channels
         self._dirty = False
         self.editor_title.set("Channel editor")
-        self._configure_hotkeys()
+        configured = self._configure_hotkeys()
         self._refresh_list()
-        if not quiet:
+        self._sync_playback_controls()
+        if not quiet and configured:
             self.status.set(f"Saved {updated.name} at {updated.bpm:g} BPM. Focus the target app and release {updated.shortcut} to play.")
         return True
 
-    def _configure_hotkeys(self) -> None:
-        bindings: dict[Shortcut, tuple[str, ...]] = {}
-        for channel in self.channels:
-            if channel.enabled:
-                shortcut = parse_shortcut(channel.shortcut)
-                bindings[shortcut] = bindings.get(shortcut, ()) + (channel.id,)
+    def _configure_hotkeys(self) -> bool:
+        try:
+            bindings = build_bindings(self.channels)
+        except ValueError as error:
+            # Existing configs remain editable if new derived controls collide.
+            self.armed.set(False)
+            self.hotkeys.configure({}, armed=False)
+            self.scheduler.stop_all()
+            self.status.set(f"Shortcuts disarmed: {error}")
+            return False
         self.hotkeys.configure(bindings, armed=self.armed.get())
+        return True
 
     def _toggle_armed(self) -> None:
         if not self.armed.get():
@@ -259,15 +291,26 @@ class App:
         if not self.save_selected(quiet=True):
             self.armed.set(False)
             self.scheduler.stop_all()
-        self._configure_hotkeys()
-        self.status.set("Shortcuts armed. Focus the target app to play." if self.armed.get() else "Shortcuts disarmed. All channels stopped.")
+        if self._configure_hotkeys():
+            self.status.set("Shortcuts armed. Focus the target app to play." if self.armed.get() else "Shortcuts disarmed. All channels stopped.")
+
+    def _toggle_channel_enabled(self) -> None:
+        if not self.save_selected() and self.selected:
+            channel = next(channel for channel in self.channels if channel.id == self.selected)
+            self.enabled.set(channel.enabled)
 
     def add_channel(self) -> None:
         if not self.save_selected(quiet=True):
             return
-        used = {channel.shortcut.lower() for channel in self.channels}
-        shortcut = next((f"F{number}" for number in range(6, 25) if f"f{number}" not in used), "F6")
-        channel = Channel(name=f"Channel {len(self.channels) + 1}", shortcut=shortcut)
+        channel = Channel(name=f"Channel {len(self.channels) + 1}", enabled=False)
+        for key in "1234567890abcdefghijklmnopqrstuvwxyz":
+            candidate = replace(channel, shortcut=key, enabled=True)
+            try:
+                build_bindings(self.channels + [candidate])
+            except ValueError:
+                continue
+            channel = candidate
+            break
         channels = self.channels + [channel]
         if self._persist(channels):
             self.channels = channels
@@ -294,11 +337,14 @@ class App:
             self.sheet.delete("1.0", "end")
             self.name.set("")
             self.shortcut.set("")
+            self.mute_shortcut.set("")
+            self.pause_shortcut.set("")
             self.bpm.set("")
             self._loading = False
             self._set_editor_enabled(False)
             self.editor_title.set("Add a channel to begin")
             self.playback.set("Ready")
+            self._sync_playback_controls()
         self._configure_hotkeys()
         self.status.set("Channel removed.")
 
@@ -324,7 +370,8 @@ class App:
             return
         if not self.armed.get():
             self.armed.set(True)
-            self._configure_hotkeys()
+            if not self._configure_hotkeys():
+                return
         self.scheduler.start_many([channel], at=time.monotonic() + 3)
         self.status.set(f"Starting {channel.name} in 3 seconds. Focus your piano app now.")
 
@@ -336,6 +383,23 @@ class App:
         self.scheduler.stop_all()
         self.status.set("All channels stopped.")
 
+    def _sync_playback_controls(self) -> None:
+        snapshot = self.scheduler.snapshot(self.selected) if self.selected else None
+        self.muted.set(snapshot.muted if snapshot else False)
+        self.paused.set(snapshot.paused if snapshot else False)
+        for button in (self.mute_button, self.pause_button):
+            button.configure(state="normal" if snapshot else "disabled")
+
+    def _set_muted(self) -> None:
+        if self.selected:
+            self.scheduler.set_muted(self.selected, self.muted.get())
+        self._sync_playback_controls()
+
+    def _set_paused(self) -> None:
+        if self.selected:
+            self.scheduler.set_paused(self.selected, self.paused.get())
+        self._sync_playback_controls()
+
     def _poll(self) -> None:
         while not self.messages.empty():
             kind, *values = self.messages.get()
@@ -344,13 +408,19 @@ class App:
                 if trigger.stop_all:
                     self.stop_all()
                 elif self.armed.get():
-                    channels = [channel for channel in self.channels if channel.id in trigger.channel_ids]
-                    self.scheduler.toggle_many(channels, at=timestamp)
+                    if trigger.action == "mute":
+                        self.scheduler.toggle_mute_many(trigger.channel_ids)
+                    elif trigger.action == "pause":
+                        self.scheduler.toggle_pause_many(trigger.channel_ids)
+                    else:
+                        channels = [channel for channel in self.channels if channel.id in trigger.channel_ids]
+                        self.scheduler.toggle_many(channels, at=timestamp)
             elif kind == "state":
                 channel_id, state = values
                 self.states[channel_id] = state
                 if channel_id == self.selected:
                     self.playback.set(state)
+                    self._sync_playback_controls()
                 if state.startswith("Error:"):
                     self.status.set(state)
                 self._refresh_list()

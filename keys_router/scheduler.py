@@ -25,7 +25,34 @@ class Playback:
     events: tuple[TimedEvent, ...]
     hold: float
     tokens: set[int] = field(default_factory=set)
-    notes_done: bool = False
+    cursor: int = 0
+    muted: bool = False
+    paused_offset: float | None = None
+
+    @property
+    def duration(self) -> float:
+        return self.events[-1].offset + self.hold
+
+    def offset(self, now: float) -> float:
+        return now - self.start if self.paused_offset is None else self.paused_offset
+
+    def state(self, now: float) -> str:
+        if self.paused_offset is not None:
+            return "Paused + muted" if self.muted else "Paused"
+        if self.offset(now) < 0:
+            return "Queued + muted" if self.muted else "Queued"
+        return "Muted" if self.muted else "Playing"
+
+
+@dataclass(frozen=True)
+class PlaybackSnapshot:
+    channel_id: str
+    position: float
+    duration: float
+    next_event: int
+    muted: bool
+    paused: bool
+    state: str
 
 
 class Scheduler:
@@ -56,6 +83,16 @@ class Scheduler:
         with self._condition:
             return channel_id in self._runs
 
+    def snapshot(self, channel_id: str) -> PlaybackSnapshot | None:
+        with self._condition:
+            run = self._runs.get(channel_id)
+            if run is None:
+                return None
+            now = self.clock()
+            return PlaybackSnapshot(channel_id, min(run.duration, max(0.0, run.offset(now))),
+                                    run.duration, run.cursor, run.muted,
+                                    run.paused_offset is not None, run.state(now))
+
     def start_many(self, channels: list[Channel], *, at: float | None = None) -> None:
         prepared = [(channel, self.policy.schedule(parse_sheet(channel.sheet), channel.bpm))
                     for channel in channels if channel.enabled]
@@ -71,8 +108,8 @@ class Scheduler:
                 # Short key holds are release events on the same timeline, never sleeps.
                 run = Playback(channel.id, start, events, min(0.035, 15.0 / channel.bpm))
                 self._runs[channel.id] = run
-                self._push(start, run, "note", 0)
-                self.on_state(channel.id, "Queued" if start > self.clock() else "Playing")
+                self._schedule(run)
+                self.on_state(channel.id, run.state(self.clock()))
             self._condition.notify_all()
 
     def toggle_many(self, channels: list[Channel], *, at: float | None = None) -> None:
@@ -90,12 +127,61 @@ class Scheduler:
             self._stop(channel_id)
             self._condition.notify_all()
 
+    def set_muted(self, channel_id: str, muted: bool) -> None:
+        self._control([channel_id], "mute", muted)
+
+    def toggle_mute_many(self, channel_ids: tuple[str, ...]) -> None:
+        self._control(channel_ids, "mute", None)
+
+    def set_paused(self, channel_id: str, paused: bool) -> None:
+        self._control([channel_id], "pause", paused)
+
+    def toggle_pause_many(self, channel_ids: tuple[str, ...]) -> None:
+        self._control(channel_ids, "pause", None)
+
+    def _control(self, channel_ids, action: str, enabled: bool | None) -> None:
+        with self._condition:
+            # Settle the old state's due events before crossing the boundary.
+            # In particular, overdue muted notes must be discarded BEFORE unmute.
+            self.run_due()
+            now = self.clock()
+            for channel_id in dict.fromkeys(channel_ids):
+                run = self._runs.get(channel_id)
+                if run is None:
+                    continue  # Controls never start or resurrect an idle channel.
+                current = run.muted if action == "mute" else run.paused_offset is not None
+                wanted = not current if enabled is None else enabled
+                if wanted == current:
+                    continue
+                try:
+                    if action == "mute":
+                        run.muted = wanted
+                    elif wanted:
+                        run.paused_offset = run.offset(now)
+                        self._queue = [item for item in self._queue if item[2] is not run]
+                        heapq.heapify(self._queue)
+                    else:
+                        run.start = now - run.paused_offset
+                        run.paused_offset = None
+                        self._schedule(run)
+                    if wanted:
+                        self._release_tokens(run)
+                    self.on_state(channel_id, run.state(now))
+                except Exception as error:
+                    self._fail(error)
+                    break
+            self._condition.notify_all()
+
+    def _release_tokens(self, run: Playback) -> None:
+        for token in run.tokens:
+            self.output.release(token)
+        run.tokens.clear()
+
     def _stop(self, channel_id: str) -> None:
         run = self._runs.pop(channel_id, None)
         if run is not None:
             try:
-                for token in run.tokens:
-                    self.output.release(token)
+                self._release_tokens(run)
             except Exception as error:
                 self._fail(error)
                 self.on_state(channel_id, f"Error: {error}")
@@ -123,26 +209,34 @@ class Scheduler:
     def _push(self, deadline: float, run: Playback, kind: str, value: int) -> None:
         heapq.heappush(self._queue, (deadline, next(self._sequence), run, kind, value))
 
+    def _schedule(self, run: Playback) -> None:
+        if run.cursor < len(run.events):
+            self._push(run.start + run.events[run.cursor].offset, run, "note", run.cursor)
+        # Completion belongs to the logical timeline, even when all notes are muted
+        # or a pause/mute boundary has already safety-released the final hold.
+        self._push(run.start + run.duration, run, "finish", 0)
+
     def _dispatch(self, run: Playback, kind: str, value: int) -> None:
-        if self._runs.get(run.channel_id) is not run:
+        if self._runs.get(run.channel_id) is not run or run.paused_offset is not None:
             return
         if kind == "note":
-            token = self.output.press(run.events[value].keys)
-            run.tokens.add(token)
-            self._push(self.clock() + run.hold, run, "release", token)
+            if not run.muted:
+                token = self.output.press(run.events[value].keys)
+                run.tokens.add(token)
+                self._push(run.start + run.events[value].offset + run.hold, run, "release", token)
             if value == 0:
-                self.on_state(run.channel_id, "Playing")
-            next_index = value + 1
-            if next_index < len(run.events):
-                self._push(run.start + run.events[next_index].offset, run, "note", next_index)
-            else:
-                run.notes_done = True
+                self.on_state(run.channel_id, run.state(self.clock()))
+            run.cursor = value + 1
+            if run.cursor < len(run.events):
+                self._push(run.start + run.events[run.cursor].offset, run, "note", run.cursor)
+        elif kind == "release":
+            if value in run.tokens:
+                self.output.release(value)
+                run.tokens.discard(value)
         else:
-            self.output.release(value)
-            run.tokens.discard(value)
-            if run.notes_done and not run.tokens:
-                self._runs.pop(run.channel_id)
-                self.on_state(run.channel_id, "Finished")
+            self._release_tokens(run)
+            self._runs.pop(run.channel_id)
+            self.on_state(run.channel_id, "Finished")
 
     def _fail(self, error: Exception) -> None:
         channel_ids = list(self._runs)

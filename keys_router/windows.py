@@ -94,7 +94,9 @@ class WindowsTransport:
 
     def map_characters(self, keys: tuple[str, ...]) -> tuple[KeyStroke, ...]:
         thread, process = self.api.foreground()
-        if not thread or process == self.blocked_process_id:
+        if process == self.blocked_process_id:
+            return ()  # Editing/control clicks must not type notes into our own UI.
+        if not thread:
             raise RuntimeError("Focus the target app, then trigger the channel.")
         self._layout = self.api.GetKeyboardLayout(thread)
         caps_lock = bool(self.api.GetKeyState(0x14) & 1)
@@ -149,7 +151,7 @@ class WindowsHotkeys:
         self._hook = None
         self._thread = threading.Thread(target=self._listen, name="keys-router-hotkeys", daemon=True)
 
-    def configure(self, bindings: dict[Shortcut, tuple[str, ...]], *, armed: bool) -> None:
+    def configure(self, bindings: dict[Shortcut, Trigger], *, armed: bool) -> None:
         self.armed = False
         self.matcher.configure(bindings)
         self.armed = armed
@@ -183,6 +185,9 @@ class WindowsHotkeys:
             self._thread_id = self.api.GetCurrentThreadId()
             message = wintypes.MSG()
             self.api.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)  # Create the thread message queue.
+            self.matcher.seed_physical_keys(frozenset(key for key in range(8, 256)
+                                                     if key not in (0x10, 0x11, 0x12)
+                                                     and self.api.GetAsyncKeyState(key) & 0x8000))
             self._hook = self.api.SetWindowsHookExW(13, self._callback, self.api.GetModuleHandleW(None), 0)
             if not self._hook:
                 raise ctypes.WinError(ctypes.get_last_error())

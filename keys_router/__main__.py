@@ -5,7 +5,6 @@ import queue
 import sys
 
 from .config import default_config_path, load_channels, save_channels
-from .hotkeys import parse_shortcut
 from .model import example_channels
 
 
@@ -33,12 +32,11 @@ def main() -> int:
         if channels is None:
             channels = example_channels()
             save_channels(args.config, channels)
-        for channel in channels:
-            parse_shortcut(channel.shortcut)
         api = WindowsAPI()
         messages = queue.SimpleQueue()
-        scheduler = Scheduler(KeyEmitter(WindowsTransport(api, blocked_process_id=os.getpid())), lambda channel_id, state: messages.put(("state", channel_id, state)))
         hotkeys = WindowsHotkeys(api, lambda trigger, timestamp: messages.put(("trigger", trigger, timestamp)), lambda error: messages.put(("error", error)))
+        output = KeyEmitter(WindowsTransport(api, blocked_process_id=os.getpid()), physical_keys=hotkeys.matcher.physical_keys)
+        scheduler = Scheduler(output, lambda channel_id, state: messages.put(("state", channel_id, state)))
         app = App(root, channels, args.config, scheduler, hotkeys, messages)
         hotkeys.start()
         root.deiconify()

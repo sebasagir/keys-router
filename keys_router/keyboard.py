@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import itertools
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 @dataclass(frozen=True)
@@ -32,8 +32,9 @@ class KeyEmitter:
     'a' and 'A' retriggers that physical key with the respective modifier state.
     """
 
-    def __init__(self, transport: Transport):
+    def __init__(self, transport: Transport, *, physical_keys: Callable[[], frozenset[int]] = frozenset):
         self.transport = transport
+        self.physical_keys = physical_keys
         self._counter = itertools.count()
         self._tokens: dict[int, set[int]] = {}
         self._owners: dict[int, set[int]] = {}
@@ -57,7 +58,7 @@ class KeyEmitter:
 
         for stroke in dict.fromkeys(strokes):
             set_modifiers(set(stroke.modifiers))
-            if stroke.key in self._owners or stroke.key in pressed:
+            if (stroke.key in self._owners or stroke.key in pressed) and stroke.key not in self.physical_keys():
                 packet.append(KeyTransition(stroke.key, False))
             packet.append(KeyTransition(stroke.key, True))
             pressed.add(stroke.key)
@@ -86,7 +87,8 @@ class KeyEmitter:
         keys = self._tokens.get(token)
         if keys is None:
             return
-        packet = [KeyTransition(key, False) for key in sorted(keys) if self._owners[key] == {token}]
+        physical = self.physical_keys()
+        packet = [KeyTransition(key, False) for key in sorted(keys) if self._owners[key] == {token} and key not in physical]
         self.transport.send(packet)
         self._tokens.pop(token)
         for key in keys:
@@ -95,7 +97,9 @@ class KeyEmitter:
                 self._owners.pop(key)
 
     def release_all(self) -> None:
-        self.transport.send(self._recovery if self._recovery is not None else [KeyTransition(key, False) for key in sorted(self._owners)])
+        packet = self._recovery if self._recovery is not None else [KeyTransition(key, False) for key in sorted(self._owners)]
+        physical = self.physical_keys()
+        self.transport.send([transition for transition in packet if transition.down or transition.key not in physical])
         self._owners.clear()
         self._tokens.clear()
         self._recovery = None
