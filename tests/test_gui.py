@@ -3,12 +3,13 @@ from dataclasses import replace
 import queue
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from keys_router.config import load_channels, save_channels
-from keys_router.hotkeys import Trigger, parse_shortcut
-from keys_router.model import example_channels
+from keys_router.config import load_config, load_profile, save_config, save_profile
+from keys_router.hotkeys import Shortcut, parse_shortcut
+from keys_router.model import Channel, Profile, default_profiles
 from keys_router.scheduler import Scheduler
 from tests.test_scheduler import Clock, Recorder
 
@@ -36,11 +37,11 @@ class EditorTests(unittest.TestCase):
         self.clock = Clock()
         self.output = Recorder(self.clock)
         self.messages = queue.SimpleQueue()
-        self.scheduler = Scheduler(self.output, lambda *args: self.messages.put(("state", *args)), clock=self.clock, autostart=False)
+        self.scheduler = Scheduler(self.output, clock=self.clock, autostart=False)
         self.hook = FakeHotkeys()
-        channels = example_channels()
-        save_channels(self.path, channels)
-        self.app = App(self.root, channels, self.path, self.scheduler, self.hook, self.messages)
+        profiles = default_profiles()
+        save_config(self.path, profiles)
+        self.app = App(self.root, profiles, self.path, self.scheduler, self.hook, self.messages)
         self.root.update()
         self.addCleanup(self.app.close)
 
@@ -56,7 +57,7 @@ class EditorTests(unittest.TestCase):
         self.app.sheet.insert("end", "[!Wa]")
         self.root.update()
         self.assertTrue(self.app.save_selected())
-        self.assertEqual([channel.bpm for channel in load_channels(self.path)], [87.5, 143])
+        self.assertEqual([channel.bpm for channel in load_config(self.path).active.channels], [87.5, 143])
         self.app.add_channel()
         self.assertEqual(len(self.app.channels), 3)
         self.app.remove_channel()
@@ -77,7 +78,7 @@ class EditorTests(unittest.TestCase):
         self.app.bpm.set("111")
         self.app.tree.selection_set(self.app.channels[1].id)
         self.root.update()
-        self.assertEqual(load_channels(self.path)[0].bpm, 111)
+        self.assertEqual(load_config(self.path).active.channels[0].bpm, 111)
 
     def test_invalid_tempo_keeps_editor_and_original_config(self):
         first, second = self.app.channels
@@ -87,13 +88,13 @@ class EditorTests(unittest.TestCase):
             self.root.update()
             self.assertTrue(error.called)
         self.assertEqual(self.app.selected, first.id)
-        self.assertEqual(load_channels(self.path)[0].bpm, 120)
+        self.assertEqual(load_config(self.path).active.channels[0].bpm, 120)
         self.app.bpm.set("120")
 
     def test_remove_all_persists_empty_and_add_recovers_editor(self):
         self.app.remove_channel()
         self.app.remove_channel()
-        self.assertEqual(load_channels(self.path), [])
+        self.assertEqual(load_config(self.path).active.channels, [])
         self.assertIsNone(self.app.selected)
         self.app.add_channel()
         self.assertIsNotNone(self.app.selected)
@@ -117,8 +118,8 @@ class EditorTests(unittest.TestCase):
         self.scheduler.start_many(self.app.channels)
         self.scheduler.run_due()
         first, second = self.app.channels
-        self.messages.put(("trigger", Trigger((second.id,), action="pause"), self.clock()))
-        self.messages.put(("trigger", Trigger((second.id,), action="mute"), self.clock()))
+        self.messages.put(("trigger", self.hook.bindings[parse_shortcut("Ctrl+5")], self.clock()))
+        self.messages.put(("trigger", self.hook.bindings[parse_shortcut("Shift+5")], self.clock()))
         self.root.after(40, self.root.quit)
         self.root.mainloop()
         self.assertFalse(self.scheduler.snapshot(first.id).paused)
@@ -128,10 +129,10 @@ class EditorTests(unittest.TestCase):
         self.app.mute_shortcut.set("Alt+m")
         self.app.pause_shortcut.set("Ctrl+n")
         self.assertTrue(self.app.save_selected())
-        self.assertEqual(load_channels(self.path)[0].mute_shortcut, "Alt+m")
+        self.assertEqual(load_config(self.path).active.channels[0].mute_shortcut, "Alt+m")
         self.assertEqual(self.hook.bindings[parse_shortcut("Ctrl+n")].action, "pause")
         before = self.path.read_bytes()
-        self.app.pause_shortcut.set("2")
+        self.app.pause_shortcut.set("5")
         with patch("keys_router.gui.messagebox.showerror") as error:
             self.assertFalse(self.app.save_selected())
             self.assertIn("conflicts", error.call_args.args[1])
@@ -140,7 +141,7 @@ class EditorTests(unittest.TestCase):
 
     def test_old_function_keys_can_be_repaired_one_channel_at_a_time(self):
         self.app.channels = [replace(channel, shortcut=f"F{6 + index}") for index, channel in enumerate(self.app.channels)]
-        save_channels(self.path, self.app.channels)
+        save_config(self.path, self.app.profile_array)
         first, second = self.app.channels
         self.app._select(first.id)
         self.assertFalse(self.app._configure_hotkeys())
@@ -155,8 +156,238 @@ class EditorTests(unittest.TestCase):
         self.app.armed.set(True)
         self.app._toggle_armed()
         self.assertTrue(self.hook.armed)
-        self.assertEqual([channel.shortcut for channel in load_channels(self.path)], ["k", "j"])
+        self.assertEqual([channel.shortcut for channel in load_config(self.path).active.channels], ["k", "j"])
 
     def test_new_channels_choose_unused_digit_then_lowercase_keys(self):
         self.app.add_channel()
-        self.assertEqual(self.app.channels[-1].shortcut, "3")
+        self.assertEqual(self.app.channels[-1].shortcut, "6")
+
+    def pump_messages(self):
+        self.root.after(40, self.root.quit)
+        self.root.mainloop()
+
+    def import_into(self, index, profile):
+        path = self.path.parent / "import.json"
+        save_profile(path, profile)
+        self.app.slot_picker.current(index)
+        with patch("keys_router.gui.filedialog.askopenfilename", return_value=str(path)):
+            self.app.import_profile()
+
+    def test_four_buttons_switch_slots_and_save_pending_edits(self):
+        self.assertEqual(len(self.app.profile_buttons), 4)
+        self.app.bpm.set("111.5")
+        self.app.sheet.insert("end", " [!Wa]")
+        self.root.update()
+        self.app.profile_buttons[1].invoke()
+        self.root.update()
+        self.assertEqual(self.app.profile_array.active_index, 1)
+        self.assertIn("✓", self.app.profile_buttons[1]["text"])
+        self.assertEqual(self.app.channels, [])
+        self.assertIsNone(self.app.selected)
+        self.assertEqual(self.app.sheet.get("1.0", "end-1c"), "")
+        self.assertEqual(str(self.app.sheet["state"]), "disabled")
+        self.app.add_channel()
+        self.app.bpm.set("73")
+        self.assertTrue(self.app.switch_profile(0))
+        self.assertEqual(self.app.bpm.get(), "111.5")
+        self.assertTrue(self.app.sheet.get("1.0", "end-1c").endswith("[!Wa]"))
+        saved = load_config(self.path)
+        self.assertEqual(saved.active_index, 0)
+        self.assertEqual(saved.profiles[1].channels[0].bpm, 73)
+
+    def test_switch_stops_all_playback_and_discards_outgoing_states_and_triggers(self):
+        # Reusing an exported profile's IDs in another slot must still be safe.
+        self.import_into(1, self.app.profile_array.active)
+        first, second = self.app.channels
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.scheduler.set_paused(second.id, True)
+        self.assertTrue(self.output.tokens)
+        old_play = self.hook.bindings[parse_shortcut("4")]
+        self.messages.put(("trigger", self.hook.bindings[Shortcut(0x31)], time.monotonic()))
+        self.messages.put(("trigger", old_play, time.monotonic()))
+        self.pump_messages()
+        self.assertEqual(self.app.profile_array.active_index, 1)
+        self.assertFalse(self.output.tokens)
+        self.assertFalse(self.scheduler.is_running(first.id))
+        self.assertFalse(self.scheduler.is_running(second.id))
+        self.assertEqual(self.app.playback.get(), "Ready")
+        self.clock.value += 100
+        self.scheduler.run_due()
+        self.assertEqual(len(self.output.events), 2)
+
+    def test_number_row_queue_selects_each_slot_including_while_editor_is_empty(self):
+        for index in (1, 2, 3, 0):
+            self.messages.put(("trigger", self.hook.bindings[Shortcut(0x30 + index)], time.monotonic()))
+            self.pump_messages()
+            self.assertEqual(self.app.profile_array.active_index, index)
+            self.assertEqual(load_config(self.path).active_index, index)
+            self.assertIn("✓", self.app.profile_buttons[index]["text"])
+
+    def test_invalid_edits_or_failed_save_prevent_switch_without_losing_editor(self):
+        before = self.path.read_bytes()
+        self.app.bpm.set("0")
+        with patch("keys_router.gui.messagebox.showerror"):
+            self.assertFalse(self.app.switch_profile(1))
+        self.assertEqual(self.app.profile_array.active_index, 0)
+        self.assertEqual(self.app.bpm.get(), "0")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.app.bpm.set("120")
+        self.app.save_selected()
+        before = self.path.read_bytes()
+        with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
+            self.assertFalse(self.app.switch_profile(1))
+        self.assertEqual(self.app.profile_array.active_index, 0)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_inactive_import_preserves_active_edits_playback_and_every_other_slot(self):
+        original = self.app.profile_array
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.name.set("Unsaved name")
+        profile = Profile("Imported", [Channel(shortcut="k", bpm=89.5, sheet="[!Wa]", mute_shortcut="Alt+m", enabled=False)])
+        self.import_into(2, profile)
+        self.assertEqual(self.app.profile_array.active_index, 0)
+        self.assertEqual(self.app.name.get(), "Unsaved name")
+        self.assertTrue(self.app._dirty)
+        self.assertEqual(len(self.output.tokens), 2)
+        self.assertEqual(self.app.profile_array.profiles[2], profile)
+        saved = load_config(self.path)
+        for index in (0, 1, 3):
+            self.assertEqual(saved.profiles[index], original.profiles[index])
+
+    def test_import_over_active_profile_stops_queued_and_muted_playback_and_refreshes_editor(self):
+        first, second = self.app.channels
+        self.scheduler.start_many([first], at=self.clock() + 3)
+        self.scheduler.start_many([second])
+        self.scheduler.set_muted(second.id, True)
+        before = self.output.events.copy()  # Mute settles notes already due before its boundary.
+        incoming = Profile("Incoming", [Channel(id=first.id, shortcut="z", bpm=72, sheet="Z [!Wa]", pause_shortcut="Alt+p")])
+        self.import_into(0, incoming)
+        self.pump_messages()
+        self.assertEqual(self.app.profile_array.active, incoming)
+        self.assertEqual(self.app.shortcut.get(), "z")
+        self.assertEqual(self.app.bpm.get(), "72")
+        self.assertEqual(self.app.playback.get(), "Ready")
+        self.assertFalse(self.scheduler.is_running(first.id))
+        self.assertFalse(self.scheduler.is_running(second.id))
+        self.assertIn(parse_shortcut("z"), self.hook.bindings)
+        self.assertNotIn(parse_shortcut("4"), self.hook.bindings)
+        self.clock.value += 5
+        self.scheduler.run_due()
+        self.assertFalse(self.output.tokens)
+        self.assertEqual(self.output.events, before)
+
+    def test_export_saves_active_profile_with_pending_edits_only_and_protects_config_path(self):
+        self.app.switch_profile(1)
+        self.app.add_channel()
+        self.app.name.set("Exported edit")
+        self.app.bpm.set("93.5")
+        target = self.path.parent / "export.json"
+        with patch("keys_router.gui.filedialog.asksaveasfilename", return_value=str(target)):
+            self.app.export_profile()
+        self.assertEqual(load_profile(target), self.app.profile_array.active)
+        self.assertEqual(load_profile(target).channels[0].bpm, 93.5)
+        before = self.path.read_bytes()
+        with patch("keys_router.gui.filedialog.asksaveasfilename", return_value=str(self.path)), patch("keys_router.gui.messagebox.showerror") as error:
+            self.app.export_profile()
+            self.assertIn("separate file", error.call_args.args[1])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_bad_import_and_canceled_dialogs_preserve_all_slots(self):
+        before = self.path.read_bytes()
+        target = self.path.parent / "bad.json"
+        for contents in ("{bad", self.path.read_text(encoding="utf-8")):
+            target.write_text(contents, encoding="utf-8")
+            with patch("keys_router.gui.filedialog.askopenfilename", return_value=str(target)), patch("keys_router.gui.messagebox.showerror") as error:
+                self.app.import_profile()
+                self.assertTrue(error.called)
+            self.assertEqual(self.path.read_bytes(), before)
+        with patch("keys_router.gui.filedialog.askopenfilename", return_value=""), patch("keys_router.gui.filedialog.asksaveasfilename", return_value=""):
+            self.app.import_profile()
+            self.app.export_profile()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_colliding_import_and_failed_import_write_do_not_replace_slot(self):
+        original = self.app.profile_array
+        with patch("keys_router.gui.messagebox.showerror"):
+            self.import_into(1, Profile("Collision", [Channel(shortcut="4"), Channel(shortcut="4")]))
+        self.assertEqual(self.app.profile_array, original)
+        with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
+            self.import_into(0, Profile("New"))
+        self.assertEqual(self.app.profile_array, original)
+        self.assertEqual(load_config(self.path), original)
+
+    def test_bulk_tempo_changes_only_active_slot_including_disabled_channels_and_pending_edits(self):
+        self.import_into(1, self.app.profile_array.active)
+        other = self.app.profile_array.profiles[1]
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.name.set("Pending name")
+        self.app.enabled.set(False)
+        self.app.bulk_bpm.set("101.25")
+        with patch("keys_router.gui.save_config", wraps=save_config) as save:
+            self.app.apply_all_tempos()
+            self.assertEqual(save.call_count, 1)
+        self.assertEqual([channel.bpm for channel in self.app.channels], [101.25, 101.25])
+        self.assertFalse(self.app.channels[0].enabled)
+        self.assertEqual(self.app.channels[0].name, "Pending name")
+        self.assertEqual(self.app.bpm.get(), "101.25")
+        self.assertFalse(self.output.tokens)
+        self.assertEqual(load_config(self.path).profiles[1], other)
+        self.app.bpm.set("88")
+        self.app.save_selected()
+        self.assertEqual([channel.bpm for channel in load_config(self.path).active.channels], [88, 101.25])
+
+    def test_invalid_or_failed_bulk_change_preserves_channels_and_pending_edits(self):
+        before = self.path.read_bytes()
+        self.app.name.set("Pending name")
+        for tempo in ("", "0", "-1", "nan", "inf", "text"):
+            self.app.bulk_bpm.set(tempo)
+            with patch("keys_router.gui.messagebox.showerror"):
+                self.app.apply_all_tempos()
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(self.app.name.get(), "Pending name")
+        self.app.bulk_bpm.set("85")
+        with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
+            self.app.apply_all_tempos()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([channel.bpm for channel in self.app.channels], [120, 90])
+        self.assertTrue(self.app._dirty)
+
+    def test_profile_keys_during_modal_dialog_are_discarded(self):
+        def dialog(**kwargs):
+            self.messages.put(("trigger", self.hook.bindings[Shortcut(0x33)], time.monotonic()))
+            self.pump_messages()
+            self.messages.put(("trigger", self.hook.bindings[Shortcut(0x32)], time.monotonic()))
+            return ""
+        with patch("keys_router.gui.filedialog.askopenfilename", side_effect=dialog):
+            self.app.import_profile()
+        self.pump_messages()
+        self.assertEqual(self.app.profile_array.active_index, 0)
+
+    def test_legacy_profile_digit_conflicts_can_be_repaired_without_losing_channels(self):
+        channels = [replace(channel, shortcut=str(index)) for index, channel in enumerate(self.app.channels)]
+        self.app.channels = channels
+        save_config(self.path, self.app.profile_array)
+        self.app._select(channels[0].id)
+        self.assertFalse(self.app._configure_hotkeys())
+        self.assertIn("profile 0", self.app.status.get())
+        self.app.shortcut.set("a")
+        self.assertTrue(self.app.save_selected())
+        self.app._select(channels[1].id)
+        self.app.shortcut.set("b")
+        self.assertTrue(self.app.save_selected())
+        self.app.armed.set(True)
+        self.app._toggle_armed()
+        self.assertTrue(self.hook.armed)
+        self.assertEqual([channel.sheet for channel in self.app.channels], [channel.sheet for channel in channels])
+        self.assertEqual([channel.shortcut for channel in load_config(self.path).active.channels], ["a", "b"])
+
+    def test_release_error_during_switch_is_visible_in_the_incoming_profile(self):
+        self.scheduler.start_many(self.app.channels)
+        with patch.object(self.output, "release_all", side_effect=OSError("release failed")):
+            self.assertTrue(self.app.switch_profile(1))
+        self.pump_messages()
+        self.assertIn("release failed", self.app.status.get())
+        self.assertEqual(self.app.playback.get(), "Ready")

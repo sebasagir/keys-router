@@ -4,8 +4,8 @@ from pathlib import Path
 import queue
 import sys
 
-from .config import default_config_path, load_channels, save_channels
-from .model import example_channels
+from .config import default_config_path, load_config, save_config
+from .model import default_profiles
 
 
 def main() -> int:
@@ -28,16 +28,16 @@ def main() -> int:
     scheduler = None
     hotkeys = None
     try:
-        channels = load_channels(args.config)
-        if channels is None:
-            channels = example_channels()
-            save_channels(args.config, channels)
+        profiles = load_config(args.config)
+        if profiles is None:
+            profiles = default_profiles()
+            save_config(args.config, profiles)
         api = WindowsAPI()
         messages = queue.SimpleQueue()
         hotkeys = WindowsHotkeys(api, lambda trigger, timestamp: messages.put(("trigger", trigger, timestamp)), lambda error: messages.put(("error", error)))
         output = KeyEmitter(WindowsTransport(api, blocked_process_id=os.getpid()), physical_keys=hotkeys.matcher.physical_keys)
-        scheduler = Scheduler(output, lambda channel_id, state: messages.put(("state", channel_id, state)))
-        app = App(root, channels, args.config, scheduler, hotkeys, messages)
+        scheduler = Scheduler(output)
+        app = App(root, profiles, args.config, scheduler, hotkeys, messages)
         hotkeys.start()
         root.deiconify()
         root.mainloop()

@@ -54,6 +54,8 @@ class Trigger:
     channel_ids: tuple[str, ...] = ()
     stop_all: bool = False
     action: str = "play"
+    profile_index: int | None = None
+    generation: int = 0
 
 
 def format_shortcut(shortcut: Shortcut) -> str:
@@ -73,9 +75,9 @@ def channel_bindings(channel: Channel) -> dict[str, Shortcut]:
     return bindings
 
 
-def build_bindings(channels: list[Channel]) -> dict[Shortcut, Trigger]:
-    bindings: dict[Shortcut, Trigger] = {}
-    owners: dict[Shortcut, str] = {}
+def build_bindings(channels: list[Channel], *, profile_count: int = 0) -> dict[Shortcut, Trigger]:
+    bindings = profile_bindings(profile_count)
+    owners = {shortcut: f"profile {trigger.profile_index}" for shortcut, trigger in bindings.items()}
     for channel in channels:
         if not channel.enabled:
             continue
@@ -90,6 +92,12 @@ def build_bindings(channels: list[Channel]) -> dict[Shortcut, Trigger]:
             owners[shortcut] = owner
             bindings[shortcut] = Trigger((channel.id,), action=action)
     return bindings
+
+
+def profile_bindings(count: int = 4) -> dict[Shortcut, Trigger]:
+    # Top-row digits have different Windows key codes from the numeric keypad.
+    return {Shortcut(ord(str(index))): Trigger(action="profile", profile_index=index)
+            for index in range(min(count, 10))}
 
 
 class HotkeyMatcher:

@@ -16,6 +16,47 @@ from tests.test_sheet import CHARACTERS
 
 @unittest.skipUnless(sys.platform == "win32", "Windows routing")
 class WindowRoutingTests(unittest.TestCase):
+    def test_native_hook_routes_number_row_profiles_only_outside_editor(self):
+        from keys_router.hotkeys import build_bindings, profile_bindings
+        from keys_router.windows import KBDLLHOOKSTRUCT, WindowsHotkeys
+
+        class API:
+            HookProc = staticmethod(lambda callback: callback)
+            editing = True
+
+            def foreground(self):
+                return 7, os.getpid() if self.editing else -1
+
+            def CallNextHookEx(self, *args):
+                return 0
+
+        triggers, errors = [], []
+        api = API()
+        hook = WindowsHotkeys(api, lambda trigger, timestamp: triggers.append(trigger), errors.append)
+        hook.configure(build_bindings([Channel(shortcut="4")], profile_count=4), armed=True)
+        def event(vk, down, flags=0):
+            native = KBDLLHOOKSTRUCT(vk, 0, flags, 0, 0)
+            return hook._handle(0, 0x100 if down else 0x101, ctypes.addressof(native))
+
+        for vk in (0x30, 0x31, 0x32, 0x33, 0x34):
+            self.assertEqual(event(vk, True), 0)
+            self.assertEqual(event(vk, False), 0)
+        api.editing = False
+        for index in range(4):
+            self.assertEqual(event(0x30 + index, True), 1)
+            self.assertEqual(event(0x30 + index, True), 1)
+            self.assertEqual(event(0x30 + index, False), 1)
+        self.assertEqual([trigger.profile_index for trigger in triggers], [0, 1, 2, 3])
+        self.assertEqual(event(0x31, True, flags=0x10), 0)
+        self.assertEqual(event(0x61, True), 0)  # Numpad 1.
+        self.assertEqual(event(0x61, False), 0)
+        self.assertEqual(len(triggers), 4)
+        hook.configure(profile_bindings(), armed=False)
+        self.assertEqual(event(0x31, True), 0)
+        self.assertEqual(event(0x31, False), 0)
+        self.assertEqual(len(triggers), 4)
+        self.assertFalse(errors)
+
     def test_editor_focus_suppresses_output_without_stopping_channel_time(self):
         from keys_router.windows import WindowsTransport
         from tests.test_scheduler import Clock

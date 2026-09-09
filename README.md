@@ -22,14 +22,14 @@ keys-router
 
 ## Play
 
-1. Open the app. The first launch provides two short example channels:
-   **Melody / 1 / 120 BPM** and **Companion / 2 / 90 BPM**.
+1. Open the app. Profile **0 · Default** provides two short example channels:
+   **Melody / 4 / 120 BPM** and **Companion / 5 / 90 BPM**.
 2. Select a channel, set its name, shortcut and **Tempo (BPM)**, and paste a sheet.
    **Open text file…** can also load a UTF-8 sheet, including files without an extension.
 3. Click **Save channel** (or Ctrl+S). Switching channels and closing the app also
    save pending edits. Saving edits stops that channel's current playback.
 4. Leave **Shortcuts armed** checked and focus Roblox's piano, Notepad, or another
-   key-receiving app. Press and release 1, then 2. Both sheets play at their
+   key-receiving app. Press and release 4, then 5. Both sheets play at their
    independently configured tempos.
 5. Release a channel's shortcut again to stop it, or press **Escape** to stop all.
    Use **Shift + its play key** to mute/unmute and **Ctrl + its play key** to
@@ -43,7 +43,9 @@ cannot type a sheet into the app. Unpaused timelines keep advancing; returning
 focus to the target resumes output at the current position without replaying
 those skipped notes. Use pause first when you want to preserve your place.
 
-**Play bindings currently accept only one digit `0–9` or lowercase letter `a–z`.**
+**Play bindings accept one available digit or lowercase letter `a–z`.**
+The top-row keys **0–3 are reserved for the four default profiles**, leaving
+**4–9 and a–z** for channels. Profile keys are distinct from the numeric keypad.
 Function keys, uppercase letters and modified play bindings are not accepted.
 Escape remains the dedicated global stop key. This restriction applies to
 bindings; sheets still support the full playable character set below.
@@ -58,6 +60,39 @@ Trigger key-downs, auto-repeats and key-ups are suppressed. The base play key
 starts/stops on release. Mute and pause toggle once on the key-down edge, then
 re-arm after key-up; holding a control chord does not repeatedly toggle it.
 Generated notes never trigger shortcuts, even when a note uses the trigger key.
+
+## Profiles
+
+Four independent profiles are available by default: **0 · Default**, **1**, **2**,
+and **3**. Click a profile button, or leave shortcuts armed and press its key on
+the **top number row** while the target app has focus. The active button has a
+checkmark and a blue background. Profile switching fires once on key-down;
+holding the key does not repeatedly switch. Number entry works normally inside
+keys-router and its file dialogs; use the profile buttons while editing.
+
+Switching profiles saves pending channel edits, stops all outgoing playback
+(including muted, paused, and queued channels), and releases its synthetic keys.
+The selected profile starts idle. Invalid edits or a failed save keep the current
+profile open. Channel shortcuts only control the active profile, so bindings may
+be reused in different profiles. Old queued shortcuts cannot start a previous
+profile after a switch.
+
+- **Save profile JSON…** exports only the active profile, including pending edits,
+  to a separate file. It contains each channel's sheet, individual BPM, bindings,
+  and enabled state. Running/muted/paused state is not exported.
+- Choose a destination **Slot**, then **Load JSON into slot…** to replace that
+  slot with an exported profile. Other slots are preserved. Loading an inactive
+  slot leaves the active editor's pending edits and playback alone. Loading the
+  active slot stops playback and refreshes the editor. Malformed files and
+  conflicting enabled bindings are rejected before the destination changes.
+- Enter a positive **Set all channel tempos to [X] BPM** value and click **Apply**
+  to save X into every channel of the active profile, including disabled channels.
+  Pending channel edits are included in that same atomic save. Playback stops;
+  other profiles retain their BPMs. Each channel remains individually editable.
+
+The model stores profiles in an array that can grow later. This UI starts with
+four slots; there is no Add profile action yet. Additional saved slots are retained
+and displayed, with number-row keys assigned through 9.
 
 ## Mute and pause
 
@@ -130,11 +165,12 @@ cannot be controlled by this app. Windows also restricts input into applications
 running with higher privileges; run the target and keys-router at the same level.
 See Microsoft's [SendInput documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).
 
-## Saved channels
+## Saved configuration
 
-Channels, including **each channel's BPM**, sheet, play key, control overrides and enabled state,
-are saved atomically in `%APPDATA%\keys-router\channels.json`. Playback itself is
-never resumed automatically on launch. Use a different configuration with:
+All profiles and the selected slot are saved atomically in the version 2 file
+`%APPDATA%\keys-router\channels.json`. Profile 0 is selected on first launch;
+later launches restore the last selected slot without starting playback.
+Use a different configuration with:
 
 ```powershell
 python -m keys_router --config C:\path\to\channels.json
@@ -142,16 +178,20 @@ python -m keys_router --config C:\path\to\channels.json
 
 A malformed or unknown configuration produces a startup error and is preserved.
 Fix that file or choose a new path with `--config` to start fresh. Deleting all
-channels saves an empty list; it does not bring the examples back on restart.
+channels in a profile preserves its empty list on restart.
 
-Existing version 1 files load without control fields; blank/absent controls use
-the derived defaults. Older F-key or modified play bindings, and binding
-collisions, leave shortcuts disarmed with an explanation in the editor. Fix
-those channels one at a time, then arm shortcuts again. Sheets and tempos are
-preserved.
+Existing version 1 channel files load into **profile 0**, with three empty slots
+alongside it. Reading the old file does not rewrite it; the next successful save
+uses version 2. Sheets, tempos, names, IDs, enabled settings, and binding overrides
+are preserved. Blank/absent control fields still use their derived defaults.
 
-Named profiles are a future idea recorded in [issue #2](https://github.com/sebasagir/keys-router/issues/2).
-Profile save/load and function-key profile switching are not implemented.
+Older bindings that use **0–3** now conflict with profile selection. These and
+other invalid/colliding bindings leave shortcuts disarmed with an explanation.
+Reassign or disable the affected channels one at a time, then arm shortcuts
+again. No channels are silently removed or rebound during migration.
+
+Profile exports use a distinct `keys-router-profile` JSON format. Load them with
+**Load JSON into slot…**, rather than passing them as the entire `--config` file.
 
 ## Development and checks
 
@@ -162,7 +202,9 @@ python -m unittest discover -v
 Tests cover permissive parsing, relative spacing, per-channel tempo persistence,
 long-sheet alignment, independent scheduling, mute/pause boundaries, frozen
 playheads, skipped-note suppression, cancellation, modifier semantics,
-physical/shared-key ownership, binding collisions, hotkey suppression and the Tk editor workflow. The parser,
+physical/shared-key ownership, binding collisions, hotkey suppression, profile
+migration/import/export, slot isolation, number-row routing, atomic bulk tempo
+changes, and the Tk editor workflow. The parser,
 timing, routing and scheduler tests also run on Linux; the output backend is
 currently Windows-only.
 
@@ -184,6 +226,14 @@ for a few seconds and resume. Confirm no catch-up notes and that the other
 channel continues at its original BPM. Stop one channel, then press Escape.
 The native loopback verifies Windows delivery; a Roblox session still needs this
 target-specific check.
+
+Manual profile acceptance: with a key-receiving app focused and shortcuts armed,
+press top-row 1, 2, 3, and 0 to select each profile. Hold a profile key briefly to
+check that it switches once. Confirm that numpad keys do not select profiles and
+that typing numbers in a BPM field does not switch slots. Start two channels,
+pause/mute one, then switch profiles: both must stop without held notes. Export
+one profile, load it into a different slot, and compare settings. Apply a shared
+BPM in one slot and confirm the other slots' tempos remain unchanged.
 
 The implementation separates `sheet.py` (tokens), `timing.py` (spacing policy),
 `scheduler.py` (absolute channel timelines), `hotkeys.py` (routing), `keyboard.py`
