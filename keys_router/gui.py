@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from .config import load_profile, save_config, save_profile
 from .hotkeys import build_bindings, channel_bindings, parse_play_key
 from .model import Channel, ProfileArray
+from .piano_modes import PIANO_MODES
 from .scheduler import Scheduler
 from .windows import WindowsHotkeys
 
@@ -47,6 +48,8 @@ class App:
         self.paused = tk.BooleanVar(value=False)
         self.import_slot = tk.StringVar()
         self.bulk_bpm = tk.StringVar()
+        self.piano_mode = tk.StringVar()
+        self.sheet_hint = tk.StringVar()
         self._build()
         for variable in (self.name, self.shortcut, self.mute_shortcut, self.pause_shortcut, self.bpm, self.enabled):
             variable.trace_add("write", self._mark_dirty)
@@ -116,9 +119,16 @@ class App:
                                        values=[f"Slot {index}" for index in range(len(self.profile_buttons))])
         self.slot_picker.pack(side="left", padx=(16, 6))
         ttk.Button(profile_actions, text="Load JSON into slot…", command=self.import_profile).pack(side="left")
-        tempo = ttk.Frame(profile_actions)
-        tempo.pack(side="right")
-        ttk.Label(tempo, text="Set all channel tempos to", style="Muted.TLabel").pack(side="left", padx=(12, 6))
+        tempo = ttk.Frame(profiles)
+        tempo.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Label(tempo, text="All channels (active profile)", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        self.bulk_tempo_buttons = []
+        for factor in (0.5, 2):
+            button = ttk.Button(tempo, text=f"×{factor:g}", width=5,
+                                command=lambda value=factor: self.apply_all_tempos(factor=value))
+            button.pack(side="left", padx=(0, 6))
+            self.bulk_tempo_buttons.append(button)
+        ttk.Label(tempo, text="Set all to", style="Muted.TLabel").pack(side="left", padx=(12, 6))
         ttk.Entry(tempo, textvariable=self.bulk_bpm, width=7).pack(side="left")
         ttk.Label(tempo, text="BPM", style="Muted.TLabel").pack(side="left", padx=6)
         self.bulk_button = ttk.Button(tempo, text="Apply", command=self.apply_all_tempos)
@@ -133,7 +143,14 @@ class App:
         left.grid(row=0, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=1)
-        ttk.Label(left, text="Channels", style="Heading.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 12))
+        channel_header = ttk.Frame(left)
+        channel_header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        ttk.Label(channel_header, text="Channels", style="Heading.TLabel").pack(side="left")
+        self.mode_picker = ttk.Combobox(channel_header, textvariable=self.piano_mode, state="readonly", width=17,
+                                       values=list(PIANO_MODES.values()))
+        self.mode_picker.pack(side="right")
+        self.mode_picker.bind("<<ComboboxSelected>>", self._change_piano_mode)
+        ttk.Label(channel_header, text="Mode", style="Muted.TLabel").pack(side="right", padx=(8, 6))
         self.tree = ttk.Treeview(left, columns=("shortcut", "bpm", "state"), selectmode="browse")
         self.tree.heading("#0", text="Channel", anchor="w")
         self.tree.column("#0", width=115, minwidth=85)
@@ -172,6 +189,16 @@ class App:
             entry = ttk.Entry(form, textvariable=variable, width=12)
             entry.grid(row=3, column=column, sticky="ew", padx=(0, 10), pady=(5, 8))
             self.editor_controls.append(entry)
+        ttk.Label(form, text="Multiply BPM", style="Muted.TLabel").grid(row=2, column=2, sticky="w")
+        channel_tempo = ttk.Frame(form)
+        channel_tempo.grid(row=3, column=2, sticky="w", pady=(5, 8))
+        self.channel_tempo_buttons = []
+        for factor in (0.5, 2):
+            button = ttk.Button(channel_tempo, text=f"×{factor:g}", width=5,
+                                command=lambda value=factor: self.scale_selected_tempo(value))
+            button.pack(side="left", padx=(0, 6))
+            self.channel_tempo_buttons.append(button)
+            self.editor_controls.append(button)
         ttk.Label(form, text="Blank = Shift + play key to mute, Ctrl + play key to pause.\nChannel keys: a–z or digits not reserved for profiles.", style="Muted.TLabel", wraplength=450).grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 8))
         toggle = ttk.Checkbutton(editor, text="Channel enabled", variable=self.enabled, command=self._toggle_channel_enabled)
         toggle.grid(row=2, column=0, sticky="w", pady=(0, 12))
@@ -192,7 +219,7 @@ class App:
         sheet_scroll.grid(row=0, column=1, sticky="ns")
         self.sheet.configure(yscrollcommand=sheet_scroll.set)
         self.sheet.bind("<<Modified>>", self._sheet_modified)
-        ttk.Label(editor, text="[3a] = chord   ·   space/newline = 1 beat   ·   adjacent notes = ½ beat", style="Muted.TLabel", wraplength=450).grid(row=5, column=0, sticky="w", pady=(9, 12))
+        ttk.Label(editor, textvariable=self.sheet_hint, style="Muted.TLabel", wraplength=450).grid(row=5, column=0, sticky="w", pady=(9, 12))
         buttons = ttk.Frame(editor)
         buttons.grid(row=6, column=0, sticky="ew")
         save_button = ttk.Button(buttons, text="Save channel", style="Accent.TButton", command=self.save_selected)
@@ -224,6 +251,7 @@ class App:
             self._ignore_triggers_before = time.monotonic()
 
     def _load_active_profile(self) -> bool:
+        self._sync_piano_mode()
         self.selected = None
         self._dirty = False
         self.states.clear()
@@ -245,6 +273,42 @@ class App:
         tempos = {channel.bpm for channel in self.channels}
         self.bulk_bpm.set(f"{next(iter(tempos)):g}" if len(tempos) == 1 else "")
         return self._configure_hotkeys()
+
+    def _sync_piano_mode(self) -> None:
+        mode = self.profile_array.active.piano_mode
+        self.piano_mode.set(PIANO_MODES[mode])
+        self.sheet_hint.set(
+            "[3a] = chord · -/| = rest · {abc} = ⅙-beat steps · spaces ignored. 200 BPM = site's 1× speed."
+            if mode == "playpianosheets" else
+            "[3a] = chord   ·   space/newline = 1 beat   ·   adjacent notes = ½ beat"
+        )
+
+    def _change_piano_mode(self, _event=None) -> None:
+        mode = next((key for key, label in PIANO_MODES.items() if label == self.piano_mode.get()), None)
+        if mode is None or mode == self.profile_array.active.piano_mode:
+            self._sync_piano_mode()
+            return
+        try:
+            updated = self._with_channels(self._edited_channels())
+        except ValueError as error:
+            self._sync_piano_mode()
+            self._dialog(messagebox.showerror, "Check channel settings", str(error))
+            return
+        profiles = updated.profiles.copy()
+        profiles[updated.active_index] = replace(updated.active, piano_mode=mode)
+        updated = replace(updated, profiles=profiles)
+        if not self._persist_array(updated):
+            self._sync_piano_mode()
+            return
+        selected = self.selected
+        self.scheduler.stop_all()
+        self._profile_generation += 1
+        self.profile_array = updated
+        configured = self._load_active_profile()
+        if selected is not None:
+            self._select(selected)
+        if configured:
+            self.status.set(f"Slot {updated.active_index}: {PIANO_MODES[mode]} mode. Saved; playback stopped. BPMs unchanged.")
 
     def _clear_editor(self) -> None:
         self._loading = True
@@ -328,17 +392,42 @@ class App:
             self.profile_buttons[index].configure(text=f"{key} · {profile.name}")
         self.status.set(f"Loaded {profile.name} into slot {index}." + (" Playback stopped." if active else ""))
 
-    def apply_all_tempos(self) -> None:
-        try:
-            tempo = float(self.bulk_bpm.get())
-            self.scheduler.policy.schedule((), tempo)
-        except ValueError as error:
-            self._dialog(messagebox.showerror, "Check profile tempo", str(error))
+    def scale_selected_tempo(self, factor: float) -> None:
+        if not self.selected:
             return
+        try:
+            channels = [replace(channel, bpm=channel.bpm * factor) if channel.id == self.selected else channel
+                        for channel in self._edited_channels()]
+            updated = next(channel for channel in channels if channel.id == self.selected)
+            self.scheduler.policy.schedule((), updated.bpm)
+        except ValueError as error:
+            self._dialog(messagebox.showerror, "Check channel settings", str(error))
+            return
+        if not self._persist(channels):
+            return
+        self.scheduler.stop(self.selected)
+        self.channels = channels
+        configured = self._configure_hotkeys()
+        self._refresh_list()
+        self._select(self.selected)
+        if configured:
+            self.status.set(f"{updated.name}: tempo ×{factor:g} → {updated.bpm:g} BPM. Channel saved; playback stopped.")
+
+    def apply_all_tempos(self, *, factor: float | None = None) -> None:
         if not self.channels:
             return
         try:
-            channels = [replace(channel, bpm=tempo) for channel in self._edited_channels()]
+            if factor is None:
+                tempo = float(self.bulk_bpm.get())
+                self.scheduler.policy.schedule((), tempo)
+        except ValueError as error:
+            self._dialog(messagebox.showerror, "Check profile tempo", str(error))
+            return
+        try:
+            channels = [replace(channel, bpm=tempo if factor is None else channel.bpm * factor)
+                        for channel in self._edited_channels()]
+            for channel in channels:
+                self.scheduler.policy.schedule((), channel.bpm)
         except ValueError as error:
             self._dialog(messagebox.showerror, "Check channel settings", str(error))
             return
@@ -349,7 +438,10 @@ class App:
         self._configure_hotkeys()
         self._refresh_list()
         self._select(self.selected)
-        self.status.set(f"All {len(channels)} channels in slot {self.profile_array.active_index} set to {tempo:g} BPM. Playback stopped.")
+        tempos = {channel.bpm for channel in channels}
+        self.bulk_bpm.set(f"{next(iter(tempos)):g}" if len(tempos) == 1 else "")
+        action = f"set to {tempo:g} BPM" if factor is None else f"scaled ×{factor:g}"
+        self.status.set(f"All {len(channels)} channels in slot {self.profile_array.active_index} {action}. Playback stopped.")
 
     def _mark_dirty(self, *_args) -> None:
         if not self._loading and self.selected:
@@ -367,7 +459,8 @@ class App:
         self.sheet.configure(state="normal" if enabled else "disabled")
 
     def _refresh_list(self) -> None:
-        self.bulk_button.configure(state="normal" if self.channels else "disabled")
+        for button in [self.bulk_button, *self.bulk_tempo_buttons]:
+            button.configure(state="normal" if self.channels else "disabled")
         for channel in self.channels:
             state = self.states.get(channel.id, "Ready") if channel.enabled else "Disabled"
             if state.startswith("Error:"):
@@ -562,7 +655,7 @@ class App:
             self.armed.set(True)
             if not self._configure_hotkeys():
                 return
-        self.scheduler.start_many([channel], at=time.monotonic() + 3)
+        self.scheduler.start_many([channel], at=time.monotonic() + 3, piano_mode=self.profile_array.active.piano_mode)
         self.status.set(f"Starting {channel.name} in 3 seconds. Focus your piano app now.")
 
     def stop_selected(self) -> None:
@@ -610,7 +703,7 @@ class App:
                         self.scheduler.toggle_pause_many(trigger.channel_ids)
                     else:
                         channels = [channel for channel in self.channels if channel.id in trigger.channel_ids]
-                        self.scheduler.toggle_many(channels, at=timestamp)
+                        self.scheduler.toggle_many(channels, at=timestamp, piano_mode=self.profile_array.active.piano_mode)
             elif kind == "state":
                 generation, channel_id, state = values
                 if state.startswith("Error:"):

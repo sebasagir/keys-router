@@ -26,6 +26,8 @@ keys-router
    **Melody / 4 / 120 BPM** and **Companion / 5 / 90 BPM**.
 2. Select a channel, set its name, shortcut and **Tempo (BPM)**, and paste a sheet.
    **Open text file…** can also load a UTF-8 sheet, including files without an extension.
+   **×0.5** and **×2** under Tempo halve or double the selected channel's BPM.
+   These buttons save pending edits immediately and stop only that channel's playback.
 3. Click **Save channel** (or Ctrl+S). Switching channels and closing the app also
    save pending edits. Saving edits stops that channel's current playback.
 4. Leave **Shortcuts armed** checked and focus Roblox's piano, Notepad, or another
@@ -85,10 +87,15 @@ profile after a switch.
   slot leaves the active editor's pending edits and playback alone. Loading the
   active slot stops playback and refreshes the editor. Malformed files and
   conflicting enabled bindings are rejected before the destination changes.
-- Enter a positive **Set all channel tempos to [X] BPM** value and click **Apply**
+- Enter a positive **Set all to [X] BPM** value and click **Apply**
   to save X into every channel of the active profile, including disabled channels.
   Pending channel edits are included in that same atomic save. Playback stops;
   other profiles retain their BPMs. Each channel remains individually editable.
+- **×0.5** and **×2** in **All channels (active profile)** scale each channel's
+  own BPM, preserving their tempo differences (120/90 becomes 60/45 with ×0.5).
+  This includes disabled channels and pending edits. The change saves once and
+  stops the active profile's playback; other profiles are untouched. These are
+  saved tempo changes, not live playback-speed overrides.
 
 The model stores profiles in an array that can grow later. This UI starts with
 four slots; there is no Add profile action yet. Additional saved slots are retained
@@ -124,6 +131,16 @@ unmuted and unpaused; these transient flags are not saved in the configuration.
 The current player emits keyboard input only; mouse macros are outside this work.
 
 ## Sheets and timing
+
+The **Mode** dropdown beside **Channels** applies to the active profile.
+**Current** preserves the original behavior described below. **PlayPianoSheets**
+supports that site's rests, fast groups and comments, ignores spacing for timing,
+and saves with the profile. Switching saves pending edits and stops playback,
+without changing any BPMs. Use **200 BPM** for the site's normal base interval;
+fast groups use BPM-derived sixth-beat steps, so ×0.5 / ×2 scales them too.
+See [piano modes and researched differences](docs/piano-modes.md).
+
+### Current mode
 
 ```text
 [3a] 0 W y s a

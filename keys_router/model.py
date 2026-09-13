@@ -2,6 +2,8 @@ from dataclasses import asdict, dataclass, field, replace
 import math
 from uuid import uuid4
 
+from .piano_modes import PIANO_MODES
+
 
 @dataclass(frozen=True)
 class Channel:
@@ -58,6 +60,7 @@ def channels_from_data(value: object) -> list[Channel]:
 class Profile:
     name: str
     channels: list[Channel] = field(default_factory=list)
+    piano_mode: str = "current"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -66,7 +69,10 @@ class Profile:
     def from_dict(cls, value: object) -> "Profile":
         if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not value["name"].strip():
             raise ValueError("Each profile must have a name.")
-        return cls(value["name"], channels_from_data(value.get("channels")))
+        mode = value.get("piano_mode", "current")
+        if not isinstance(mode, str) or mode not in PIANO_MODES:
+            raise ValueError("Unknown saved piano mode.")
+        return cls(value["name"], channels_from_data(value.get("channels")), mode)
 
 
 @dataclass(frozen=True)

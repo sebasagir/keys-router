@@ -68,6 +68,29 @@ class ProfilePersistenceTests(unittest.TestCase):
         save_profile(self.path, profile)
         self.assertEqual(load_profile(self.path), profile)
 
+    def test_piano_mode_persists_in_config_and_profile_export(self):
+        profile = Profile("Site sheets", [Channel(shortcut="4")], "playpianosheets")
+        profiles = default_profiles()
+        profiles.profiles[2] = profile
+        save_config(self.path, profiles)
+        self.assertEqual(load_config(self.path), profiles)
+        save_profile(self.path, profile)
+        self.assertEqual(load_profile(self.path), profile)
+
+    def test_old_profiles_default_to_current_without_rewriting(self):
+        data = default_profiles().to_dict()
+        for profile in data["profiles"]:
+            profile.pop("piano_mode")
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        before = self.path.read_bytes()
+        self.assertTrue(all(profile.piano_mode == "current" for profile in load_config(self.path).profiles))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_unknown_piano_modes_are_not_silently_reinterpreted(self):
+        for mode in ("unknown", None, [], 1):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "piano mode"):
+                Profile.from_dict({"name": "Bad", "channels": [], "piano_mode": mode})
+
     def test_same_channel_ids_are_allowed_in_different_slots(self):
         profile = Profile("Copy", [Channel(id="same", shortcut="1")])
         profiles = replace(default_profiles(), profiles=[profile] * 4)

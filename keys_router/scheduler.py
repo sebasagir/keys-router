@@ -8,7 +8,7 @@ import time
 from typing import Callable, Protocol
 
 from .model import Channel
-from .sheet import parse_sheet
+from .piano_modes import build_timeline
 from .timing import TimedEvent, TimingPolicy
 
 
@@ -24,6 +24,7 @@ class Playback:
     start: float
     events: tuple[TimedEvent, ...]
     hold: float
+    end_offset: float | None = None
     tokens: set[int] = field(default_factory=set)
     cursor: int = 0
     muted: bool = False
@@ -31,6 +32,8 @@ class Playback:
 
     @property
     def duration(self) -> float:
+        if self.end_offset is not None:
+            return self.end_offset
         return self.events[-1].offset + self.hold
 
     def offset(self, now: float) -> float:
@@ -93,26 +96,27 @@ class Scheduler:
                                     run.duration, run.cursor, run.muted,
                                     run.paused_offset is not None, run.state(now))
 
-    def start_many(self, channels: list[Channel], *, at: float | None = None) -> None:
-        prepared = [(channel, self.policy.schedule(parse_sheet(channel.sheet), channel.bpm))
+    def start_many(self, channels: list[Channel], *, at: float | None = None, piano_mode: str = "current") -> None:
+        prepared = [(channel, build_timeline(channel.sheet, channel.bpm, piano_mode, policy=self.policy))
                     for channel in channels if channel.enabled]
         with self._condition:
             if self._closed:
                 raise RuntimeError("Playback has already shut down.")
             start = self.clock() if at is None else at
-            for channel, events in prepared:
+            for channel, timeline in prepared:
                 self._stop(channel.id)
-                if not events:
+                if not timeline.events and not timeline.duration:
                     self.on_state(channel.id, "Empty sheet")
                     continue
                 # Short key holds are release events on the same timeline, never sleeps.
-                run = Playback(channel.id, start, events, min(0.035, 15.0 / channel.bpm))
+                run = Playback(channel.id, start, timeline.events, min(0.035, 15.0 / channel.bpm),
+                               end_offset=timeline.duration)
                 self._runs[channel.id] = run
                 self._schedule(run)
                 self.on_state(channel.id, run.state(self.clock()))
             self._condition.notify_all()
 
-    def toggle_many(self, channels: list[Channel], *, at: float | None = None) -> None:
+    def toggle_many(self, channels: list[Channel], *, at: float | None = None, piano_mode: str = "current") -> None:
         with self._condition:
             enabled = [channel for channel in channels if channel.enabled]
             if enabled and all(channel.id in self._runs for channel in enabled):
@@ -120,7 +124,7 @@ class Scheduler:
                     self._stop(channel.id)
                 self._condition.notify_all()
             else:
-                self.start_many([channel for channel in enabled if channel.id not in self._runs], at=at)
+                self.start_many([channel for channel in enabled if channel.id not in self._runs], at=at, piano_mode=piano_mode)
 
     def stop(self, channel_id: str) -> None:
         with self._condition:

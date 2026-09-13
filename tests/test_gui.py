@@ -355,6 +355,178 @@ class EditorTests(unittest.TestCase):
         self.assertEqual([channel.bpm for channel in self.app.channels], [120, 90])
         self.assertTrue(self.app._dirty)
 
+    def test_channel_tempo_buttons_save_pending_bpm_and_stop_only_that_channel(self):
+        first, second = self.app.channels
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.name.set("Pending name")
+        self.app.bpm.set("111.5")
+        with patch("keys_router.gui.save_config", wraps=save_config) as save:
+            self.app.channel_tempo_buttons[0].invoke()
+            self.assertEqual(save.call_count, 1)
+        self.assertEqual([channel.bpm for channel in load_config(self.path).active.channels], [55.75, 90])
+        self.assertEqual(self.app.bpm.get(), "55.75")
+        self.assertEqual(self.app.channels[0].name, "Pending name")
+        self.assertFalse(self.scheduler.is_running(first.id))
+        self.assertTrue(self.scheduler.is_running(second.id))
+        self.assertEqual(len(self.output.tokens), 1)
+        self.assertFalse(self.app._dirty)
+        self.app.channel_tempo_buttons[1].invoke()
+        self.assertEqual([channel.bpm for channel in load_config(self.path).active.channels], [111.5, 90])
+        self.assertEqual(self.app.selected, first.id)
+
+    def test_global_tempo_buttons_scale_each_bpm_in_active_profile_not_bulk_input(self):
+        self.import_into(1, self.app.profile_array.active)
+        other = self.app.profile_array.profiles[1]
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.bpm.set("111.5")
+        self.app.enabled.set(False)
+        self.app.sheet.insert("end", " [!Wa]")
+        self.root.update()
+        self.app.bulk_bpm.set("999")
+        with patch("keys_router.gui.save_config", wraps=save_config) as save:
+            self.app.bulk_tempo_buttons[0].invoke()
+            self.assertEqual(save.call_count, 1)
+        self.assertEqual([channel.bpm for channel in self.app.channels], [55.75, 45])
+        self.assertEqual(self.app.bpm.get(), "55.75")
+        self.assertFalse(self.app.channels[0].enabled)
+        self.assertTrue(self.app.channels[0].sheet.endswith("[!Wa]"))
+        self.assertEqual(self.app.bulk_bpm.get(), "")
+        self.assertFalse(self.output.tokens)
+        self.assertTrue(all(not self.scheduler.is_running(channel.id) for channel in self.app.channels))
+        self.app.bulk_tempo_buttons[1].invoke()
+        saved = load_config(self.path)
+        self.assertEqual([channel.bpm for channel in saved.active.channels], [111.5, 90])
+        self.assertEqual(saved.profiles[1], other)
+
+    def test_tempo_multipliers_reject_invalid_pending_bpm_without_changes(self):
+        before = self.path.read_bytes()
+        self.app.name.set("Pending name")
+        for tempo in ("", "0", "-1", "nan", "inf", "text"):
+            for button in (self.app.channel_tempo_buttons[0], self.app.bulk_tempo_buttons[0]):
+                with self.subTest(tempo=tempo, button=button):
+                    self.app.bpm.set(tempo)
+                    with patch("keys_router.gui.messagebox.showerror") as error:
+                        button.invoke()
+                        self.assertTrue(error.called)
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertEqual(self.app.bpm.get(), tempo)
+                    self.assertEqual(self.app.name.get(), "Pending name")
+        self.app.bpm.set("120")
+
+    def test_tempo_multipliers_reject_overflow_and_underflow_before_saving(self):
+        for tempo, factor in ((1e308, 2), (5e-324, 0.5)):
+            with self.subTest(tempo=tempo):
+                self.app.channels = [replace(channel, bpm=tempo) for channel in self.app.channels]
+                save_config(self.path, self.app.profile_array)
+                self.app._select(self.app.channels[0].id)
+                before = self.path.read_bytes()
+                with patch("keys_router.gui.messagebox.showerror") as error:
+                    self.app.scale_selected_tempo(factor)
+                    self.app.apply_all_tempos(factor=factor)
+                    self.assertEqual(error.call_count, 2)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual([channel.bpm for channel in self.app.channels], [tempo, tempo])
+
+    def test_failed_tempo_multiplier_write_preserves_edits_and_playback(self):
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.name.set("Pending name")
+        self.app.bpm.set("111.5")
+        before = self.path.read_bytes()
+        for button in (self.app.channel_tempo_buttons[1], self.app.bulk_tempo_buttons[1]):
+            with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
+                button.invoke()
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual([channel.bpm for channel in self.app.channels], [120, 90])
+            self.assertEqual(self.app.name.get(), "Pending name")
+            self.assertEqual(self.app.bpm.get(), "111.5")
+            self.assertTrue(self.app._dirty)
+            self.assertEqual(len(self.output.tokens), 2)
+            self.assertTrue(all(self.scheduler.is_running(channel.id) for channel in self.app.channels))
+
+    def test_tempo_multiplier_buttons_disable_in_empty_profile_and_reenable(self):
+        self.app.switch_profile(1)
+        buttons = self.app.channel_tempo_buttons + self.app.bulk_tempo_buttons
+        before = self.path.read_bytes()
+        for button in buttons:
+            self.assertIn("disabled", button.state())
+            button.invoke()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.app.add_channel()
+        for button in buttons:
+            self.assertNotIn("disabled", button.state())
+        self.app.bulk_tempo_buttons[0].invoke()
+        self.assertEqual(self.app.bulk_bpm.get(), "60")
+
+    def choose_mode(self, label):
+        self.app.piano_mode.set(label)
+        self.app.mode_picker.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+
+    def test_piano_mode_switch_saves_once_preserves_selection_and_stops_playback(self):
+        second = self.app.channels[1]
+        self.app.tree.selection_set(second.id)
+        self.root.update()
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.bpm.set("133.5")
+        old_trigger = self.hook.bindings[parse_shortcut("4")]
+        with patch("keys_router.gui.save_config", wraps=save_config) as save:
+            self.choose_mode("PlayPianoSheets")
+            self.assertEqual(save.call_count, 1)
+        saved = load_config(self.path)
+        self.assertEqual(saved.active.piano_mode, "playpianosheets")
+        self.assertEqual([channel.bpm for channel in saved.active.channels], [120, 133.5])
+        self.assertTrue(all(profile.piano_mode == "current" for profile in saved.profiles[1:]))
+        self.assertEqual(self.app.selected, second.id)
+        self.assertFalse(self.output.tokens)
+        self.assertIn("⅙-beat", self.app.sheet_hint.get())
+        self.messages.put(("trigger", old_trigger, time.monotonic()))
+        self.pump_messages()
+        self.assertFalse(self.scheduler.is_running(self.app.channels[0].id))
+        self.app.switch_profile(1)
+        self.assertEqual(self.app.piano_mode.get(), "Current")
+        self.app.switch_profile(0)
+        self.assertEqual(self.app.piano_mode.get(), "PlayPianoSheets")
+
+    def test_failed_mode_change_preserves_editor_and_running_channels(self):
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.name.set("Unsaved name")
+        before = self.path.read_bytes()
+        with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
+            self.choose_mode("PlayPianoSheets")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.app.name.get(), "Unsaved name")
+        self.assertEqual(self.app.piano_mode.get(), "Current")
+        self.assertTrue(self.app._dirty)
+        self.assertEqual(len(self.output.tokens), 2)
+        self.app.bpm.set("0")
+        with patch("keys_router.gui.messagebox.showerror"):
+            self.choose_mode("PlayPianoSheets")
+        self.assertEqual(self.app.piano_mode.get(), "Current")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.app.bpm.set("120")
+
+    def test_play_and_hotkeys_use_active_piano_mode(self):
+        self.choose_mode("PlayPianoSheets")
+        with patch.object(self.scheduler, "start_many") as start:
+            self.app.play_selected()
+            self.assertEqual(start.call_args.kwargs["piano_mode"], "playpianosheets")
+        with patch.object(self.scheduler, "toggle_many") as toggle:
+            self.messages.put(("trigger", self.hook.bindings[parse_shortcut("4")], time.monotonic()))
+            self.pump_messages()
+            self.assertEqual(toggle.call_args.kwargs["piano_mode"], "playpianosheets")
+
+    def test_empty_profile_can_select_mode_and_import_updates_dropdown(self):
+        self.app.switch_profile(2)
+        self.choose_mode("PlayPianoSheets")
+        self.assertEqual(load_config(self.path).profiles[2].piano_mode, "playpianosheets")
+        self.import_into(2, Profile("Plain", []))
+        self.assertEqual(self.app.piano_mode.get(), "Current")
+
     def test_profile_keys_during_modal_dialog_are_discarded(self):
         def dialog(**kwargs):
             self.messages.put(("trigger", self.hook.bindings[Shortcut(0x33)], time.monotonic()))
