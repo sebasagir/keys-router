@@ -497,7 +497,7 @@ class EditorTests(unittest.TestCase):
         self.app.name.set("Unsaved name")
         before = self.path.read_bytes()
         with patch("keys_router.gui.save_config", side_effect=PermissionError("locked")), patch("keys_router.gui.messagebox.showerror"):
-            self.choose_mode("PlayPianoSheets")
+            self.choose_mode("88Keys")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.app.name.get(), "Unsaved name")
         self.assertEqual(self.app.piano_mode.get(), "Current")
@@ -505,20 +505,48 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(len(self.output.tokens), 2)
         self.app.bpm.set("0")
         with patch("keys_router.gui.messagebox.showerror"):
-            self.choose_mode("PlayPianoSheets")
+            self.choose_mode("88Keys")
         self.assertEqual(self.app.piano_mode.get(), "Current")
         self.assertEqual(self.path.read_bytes(), before)
         self.app.bpm.set("120")
 
     def test_play_and_hotkeys_use_active_piano_mode(self):
-        self.choose_mode("PlayPianoSheets")
-        with patch.object(self.scheduler, "start_many") as start:
-            self.app.play_selected()
-            self.assertEqual(start.call_args.kwargs["piano_mode"], "playpianosheets")
-        with patch.object(self.scheduler, "toggle_many") as toggle:
-            self.messages.put(("trigger", self.hook.bindings[parse_shortcut("4")], time.monotonic()))
-            self.pump_messages()
-            self.assertEqual(toggle.call_args.kwargs["piano_mode"], "playpianosheets")
+        for mode, label in (("playpianosheets", "PlayPianoSheets"), ("88keys", "88Keys")):
+            with self.subTest(mode=mode):
+                self.choose_mode(label)
+                with patch.object(self.scheduler, "start_many") as start:
+                    self.app.play_selected()
+                    self.assertEqual(start.call_args.kwargs["piano_mode"], mode)
+                with patch.object(self.scheduler, "toggle_many") as toggle:
+                    self.messages.put(("trigger", self.hook.bindings[parse_shortcut("4")], time.monotonic()))
+                    self.pump_messages()
+                    self.assertEqual(toggle.call_args.kwargs["piano_mode"], mode)
+
+    def test_88keys_switch_saves_pending_edits_releases_holds_and_discards_queued_triggers(self):
+        second = self.app.channels[1]
+        self.app.tree.selection_set(second.id)
+        self.root.update()
+        self.scheduler.start_many(self.app.channels)
+        self.scheduler.run_due()
+        self.app.bpm.set("133.5")
+        old_trigger = self.hook.bindings[parse_shortcut("4")]
+        with patch("keys_router.gui.save_config", wraps=save_config) as save:
+            self.choose_mode("88Keys")
+            self.assertEqual(save.call_count, 1)
+        saved = load_config(self.path)
+        self.assertEqual(saved.active.piano_mode, "88keys")
+        self.assertEqual([channel.bpm for channel in saved.active.channels], [120, 133.5])
+        self.assertTrue(all(profile.piano_mode == "current" for profile in saved.profiles[1:]))
+        self.assertEqual(self.app.selected, second.id)
+        self.assertFalse(self.output.tokens)
+        self.assertIn("Ctrl+1", self.app.sheet_hint.get())
+        self.messages.put(("trigger", old_trigger, time.monotonic()))
+        self.pump_messages()
+        self.assertFalse(self.scheduler.is_running(self.app.channels[0].id))
+        self.app.switch_profile(1)
+        self.assertEqual(self.app.piano_mode.get(), "Current")
+        self.app.switch_profile(0)
+        self.assertEqual(self.app.piano_mode.get(), "88Keys")
 
     def test_empty_profile_can_select_mode_and_import_updates_dropdown(self):
         self.app.switch_profile(2)

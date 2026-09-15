@@ -138,7 +138,32 @@ supports that site's rests, fast groups and comments, ignores spacing for timing
 and saves with the profile. Switching saves pending edits and stops playback,
 without changing any BPMs. Use **200 BPM** for the site's normal base interval;
 fast groups use BPM-derived sixth-beat steps, so ×0.5 / ×2 scales them too.
+**88Keys** uses the same timing and adds the full-range piano's Ctrl notes.
 See [piano modes and researched differences](docs/piano-modes.md).
+
+### 88Keys mode
+
+Choose **88Keys** beside Channels. Normal sheets keep the usual 61-key mapping;
+the extra 27 notes use explicit Ctrl notation:
+
+- `:1'` = Ctrl+1, the lowest note; `:j'` = Ctrl+J, the highest.
+- `[a:13'b]` = ordinary a, Ctrl+1, Ctrl+3, ordinary b in one chord.
+- `[:13]` = Ctrl+1 and Ctrl+3; the closing bracket ends the Ctrl scope.
+- `{abc}` remains a fast sequence. Spaces and line breaks add **no time**.
+- Every `-` is one extra silent step of `60 / BPM` seconds. `--` is exactly two
+  such steps, not a different pause type. Thus `ab`, `a-b`, and `a--b` put b at
+  one, two, and three steps after a, respectively.
+
+A colon starts Ctrl notes; an apostrophe returns to normal notes. **Spaces do
+not end Ctrl scope**, so use the apostrophe before following ordinary notes.
+Unsupported explicit Ctrl keys and malformed groups produce an error before
+playback starts. Current and PlayPianoSheets modes remain unchanged.
+
+Enable the target's full 88-key keyboard, use transpose 0, and focus the piano
+before starting. These are real Ctrl key combinations: playing them into a
+browser/editor can invoke that application's shortcuts. Stop or pause before
+leaving the piano. The mapping and simulated playback are tested; **live Roblox
+acceptance is still pending**. See the [88Keys map and trial](docs/88keys-mode-plan.md).
 
 ### Current mode
 
@@ -175,7 +200,7 @@ so one channel's release does not cut off another channel's hold.
 
 Windows and the target application's input handling determine the final timing;
 this is not an audio-precision sequencer. Games that poll only the final modifier
-state can interpret mixed-shift chords differently from apps that process each
+state can interpret mixed Shift/Ctrl chords differently from apps that process each
 key event. If a Roblox piano assumes US/QWERTY keys, select an English (US)
 keyboard layout and turn Caps Lock off. A target that rejects synthetic input
 cannot be controlled by this app. Windows also restricts input into applications
@@ -221,7 +246,7 @@ long-sheet alignment, independent scheduling, mute/pause boundaries, frozen
 playheads, skipped-note suppression, cancellation, modifier semantics,
 physical/shared-key ownership, binding collisions, hotkey suppression, profile
 migration/import/export, slot isolation, number-row routing, atomic bulk tempo
-changes, and the Tk editor workflow. The parser,
+changes, 88Keys Ctrl mapping/cleanup and fixed-step rests, and the Tk editor workflow. The parser,
 timing, routing and scheduler tests also run on Linux; the output backend is
 currently Windows-only.
 

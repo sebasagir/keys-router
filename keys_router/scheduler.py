@@ -7,13 +7,14 @@ import threading
 import time
 from typing import Callable, Protocol
 
+from .keyboard import KeyInput
 from .model import Channel
 from .piano_modes import build_timeline
 from .timing import TimedEvent, TimingPolicy
 
 
 class KeyboardOutput(Protocol):
-    def press(self, keys: tuple[str, ...]) -> int: ...
+    def press(self, keys: tuple[KeyInput, ...]) -> int: ...
     def release(self, token: int) -> None: ...
     def release_all(self) -> None: ...
 

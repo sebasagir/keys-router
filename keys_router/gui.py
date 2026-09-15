@@ -278,6 +278,8 @@ class App:
         mode = self.profile_array.active.piano_mode
         self.piano_mode.set(PIANO_MODES[mode])
         self.sheet_hint.set(
+            ":1' = Ctrl+1 · [a:13'b] = mixed chord · - = rest · {abc} = ⅙-beat steps. Spaces ignored. Focus the piano before playing."
+            if mode == "88keys" else
             "[3a] = chord · -/| = rest · {abc} = ⅙-beat steps · spaces ignored. 200 BPM = site's 1× speed."
             if mode == "playpianosheets" else
             "[3a] = chord   ·   space/newline = 1 beat   ·   adjacent notes = ½ beat"

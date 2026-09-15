@@ -69,13 +69,15 @@ class ProfilePersistenceTests(unittest.TestCase):
         self.assertEqual(load_profile(self.path), profile)
 
     def test_piano_mode_persists_in_config_and_profile_export(self):
-        profile = Profile("Site sheets", [Channel(shortcut="4")], "playpianosheets")
-        profiles = default_profiles()
-        profiles.profiles[2] = profile
-        save_config(self.path, profiles)
-        self.assertEqual(load_config(self.path), profiles)
-        save_profile(self.path, profile)
-        self.assertEqual(load_profile(self.path), profile)
+        for mode in ("playpianosheets", "88keys"):
+            with self.subTest(mode=mode):
+                profile = Profile("Site sheets", [Channel(shortcut="4", sheet=":1'--:j'")], mode)
+                profiles = default_profiles()
+                profiles.profiles[2] = profile
+                save_config(self.path, profiles)
+                self.assertEqual(load_config(self.path), profiles)
+                save_profile(self.path, profile)
+                self.assertEqual(load_profile(self.path), profile)
 
     def test_old_profiles_default_to_current_without_rewriting(self):
         data = default_profiles().to_dict()

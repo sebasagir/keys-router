@@ -15,6 +15,9 @@ class FakeTransport:
     def map_characters(self, keys):
         result = []
         for char in keys:
+            if isinstance(char, KeyStroke):
+                result.append(char)
+                continue
             shift = char.isupper() or char in "!@#$%^&*()"
             base = "1234567890"["!@#$%^&*()".index(char)] if char in "!@#$%^&*()" else char.upper()
             result.append(KeyStroke(ord(base), frozenset((0xA0,)) if shift else frozenset()))

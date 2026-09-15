@@ -11,6 +11,9 @@ class KeyStroke:
     modifiers: frozenset[int] = frozenset()
 
 
+KeyInput = str | KeyStroke
+
+
 @dataclass(frozen=True)
 class KeyTransition:
     key: int
@@ -18,7 +21,7 @@ class KeyTransition:
 
 
 class Transport(Protocol):
-    def map_characters(self, keys: tuple[str, ...]) -> tuple[KeyStroke, ...]: ...
+    def map_characters(self, keys: tuple[KeyInput, ...]) -> tuple[KeyStroke, ...]: ...
     def held_modifiers(self) -> frozenset[int]: ...
     def send(self, transitions: list[KeyTransition]) -> None: ...
 
@@ -40,7 +43,7 @@ class KeyEmitter:
         self._owners: dict[int, set[int]] = {}
         self._recovery: list[KeyTransition] | None = None
 
-    def press(self, keys: tuple[str, ...]) -> int:
+    def press(self, keys: tuple[KeyInput, ...]) -> int:
         if self._recovery is not None:
             self.release_all()
         strokes = self.transport.map_characters(keys)

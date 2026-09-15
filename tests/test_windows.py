@@ -8,7 +8,7 @@ import sys
 import time
 import unittest
 
-from keys_router.keyboard import KeyEmitter
+from keys_router.keyboard import KeyEmitter, KeyStroke
 from keys_router.model import Channel
 from keys_router.scheduler import Scheduler
 from tests.test_sheet import CHARACTERS
@@ -16,6 +16,45 @@ from tests.test_sheet import CHARACTERS
 
 @unittest.skipUnless(sys.platform == "win32", "Windows routing")
 class WindowRoutingTests(unittest.TestCase):
+    def test_explicit_ctrl_notes_bypass_character_translation_but_not_focus_protection(self):
+        from keys_router.piano_modes import CTRL_88_KEYS
+        from keys_router.windows import WindowsTransport
+
+        class API:
+            caps = False
+            thread = 7
+            process = 42
+
+            def foreground(self):
+                return self.thread, self.process
+
+            def GetKeyboardLayout(self, thread):
+                return 0x4090409
+
+            def GetKeyState(self, key):
+                return int(self.caps)
+
+            def VkKeyScanExW(self, char, layout):
+                # Explicit strokes must not reach the character-layout API.
+                if char != "a":
+                    raise AssertionError(f"Unexpected character mapping: {char!r}")
+                return ord("A")
+
+        api = API()
+        output = WindowsTransport(api, blocked_process_id=99)
+        strokes = tuple(CTRL_88_KEYS.values())
+        for caps in (False, True):
+            api.caps = caps
+            self.assertEqual(output.map_characters(strokes), strokes)
+            expected = KeyStroke(ord("A"), frozenset({0xA0}) if caps else frozenset())
+            self.assertEqual(output.map_characters(("a", strokes[0])), (expected, strokes[0]))
+        api.process = 99
+        self.assertEqual(output.map_characters(strokes), ())
+        api.process = 42
+        api.thread = 0
+        with self.assertRaisesRegex(RuntimeError, "Focus the target app"):
+            output.map_characters(strokes)
+
     def test_native_hook_routes_number_row_profiles_only_outside_editor(self):
         from keys_router.hotkeys import build_bindings, profile_bindings
         from keys_router.windows import KBDLLHOOKSTRUCT, WindowsHotkeys

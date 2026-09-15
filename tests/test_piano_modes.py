@@ -27,6 +27,29 @@ class PianoModeTests(unittest.TestCase):
         self.assert_offsets(plan, [0, .3, .6])
         self.assertAlmostEqual(plan.duration, .9)
 
+    def test_visual_pianos_trial_uses_dash_rests_not_spacing(self):
+        # User-confirmed PlayPianoSheets notation, to be tried in Visual Pianos.
+        # This does not assert parity with the game's built-in >auto parser.
+        for bpm in (100, 200, 400):
+            beat = 60 / bpm
+            with self.subTest(bpm=bpm):
+                self.assertEqual(self.plan("ab", bpm), self.plan("a  \n\tb", bpm))
+                self.assert_offsets(self.plan("ab", bpm), [0, beat])
+                self.assert_offsets(self.plan("a-b", bpm), [0, 2 * beat])
+                self.assert_offsets(self.plan("a--b", bpm), [0, 3 * beat])
+                self.assertAlmostEqual(self.plan("a--", bpm).duration, 3 * beat)
+                self.assertEqual(self.plan("a - - b", bpm), self.plan("a--b", bpm))
+
+    def test_visual_pianos_trial_keeps_chords_fast_steps_and_rests_distinct(self):
+        for bpm in (100, 200, 400):
+            beat = 60 / bpm
+            with self.subTest(bpm=bpm):
+                plan = self.plan("[ab] {cd} -- e", bpm)
+                self.assertEqual([event.keys for event in plan.events],
+                                 [("a", "b"), ("c",), ("d",), ("e",)])
+                self.assert_offsets(plan, [0, beat, beat * 7 / 6, beat * 10 / 3])
+                self.assertAlmostEqual(plan.duration, beat * 13 / 3)
+
     def test_chords_and_fast_groups(self):
         plan = self.plan("[a W]{as}b")
         self.assertEqual([event.keys for event in plan.events], [("a", "W"), ("a",), ("s",), ("b",)])

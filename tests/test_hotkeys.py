@@ -44,6 +44,28 @@ class HotkeyTests(unittest.TestCase):
         self.assertEqual(self.matcher.handle(0x41, False, injected=True), (False, ()))
         self.assertEqual(len(self.matcher.handle(0x41, False)[1]), 1)
 
+    def test_injected_88keys_ctrl_packets_do_not_pause_or_change_physical_modifiers(self):
+        from keys_router.hotkeys import build_bindings
+        from keys_router.keyboard import KeyEmitter
+        from keys_router.model import Channel
+        from keys_router.piano_modes import build_timeline
+        from tests.test_keyboard import FakeTransport
+
+        self.matcher.configure(build_bindings([Channel(id="song", shortcut="a")]))
+        transport = FakeTransport()
+        emitter = KeyEmitter(transport)
+        plan = build_timeline("[:a'a]", 120, "88keys")
+        emitter.press(plan.events[0].keys)
+        emitter.release_all()
+        for packet in transport.packets:
+            for event in packet:
+                self.assertEqual(self.matcher.handle(event.key, event.down, injected=True), (False, ()))
+        # The next real key is still plain A, not a Ctrl+A pause command.
+        self.matcher.handle(ord("A"), True)
+        suppressed, triggers = self.matcher.handle(ord("A"), False)
+        self.assertTrue(suppressed)
+        self.assertEqual(triggers, (Trigger(("song",)),))
+
     def test_editing_disarm_and_reconfiguration_cancel_pending(self):
         self.matcher.configure({parse_shortcut("a"): Trigger(("a",))})
         self.assertEqual(self.matcher.handle(0x41, True, active=False), (False, ()))

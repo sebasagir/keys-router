@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 from .hotkeys import HotkeyMatcher, Shortcut, Trigger
-from .keyboard import KeyStroke, KeyTransition
+from .keyboard import KeyInput, KeyStroke, KeyTransition
 
 
 INPUT_TAG = 0x4B525452  # KRTR; emitted input is also marked injected by Windows.
@@ -92,7 +92,7 @@ class WindowsTransport:
         self.input_tag = input_tag
         self._layout = api.GetKeyboardLayout(0)
 
-    def map_characters(self, keys: tuple[str, ...]) -> tuple[KeyStroke, ...]:
+    def map_characters(self, keys: tuple[KeyInput, ...]) -> tuple[KeyStroke, ...]:
         thread, process = self.api.foreground()
         if process == self.blocked_process_id:
             return ()  # Editing/control clicks must not type notes into our own UI.
@@ -102,6 +102,11 @@ class WindowsTransport:
         caps_lock = bool(self.api.GetKeyState(0x14) & 1)
         result = []
         for char in keys:
+            if isinstance(char, KeyStroke):
+                # Extended piano notes describe physical keys, not text. Keep
+                # Ctrl explicit, independent of Caps Lock/character layout.
+                result.append(char)
+                continue
             mapped = self.api.VkKeyScanExW(char, self._layout)
             if mapped == -1 or (mapped >> 8) & ~7:
                 raise RuntimeError(f"The target keyboard layout cannot emit {char!r}.")
