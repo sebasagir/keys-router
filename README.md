@@ -4,6 +4,9 @@ A small Windows desktop app that routes shortcuts to timed key sequences.
 Paste Roblox-style piano sheets, give each channel its own BPM, and play
 several channels at once into the focused application.
 
+<img width="1692" height="1377" alt="image" src="https://github.com/user-attachments/assets/1916fd16-9210-4d9e-8115-8398d63c7053" />
+
+
 ## Run
 
 Requires **Windows 10/11 and Python 3.11+ with Tkinter** (included in the standard
